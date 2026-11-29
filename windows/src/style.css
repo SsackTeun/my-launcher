@@ -213,6 +213,15 @@ html.has-bgimg #app { background: linear-gradient(var(--bg), var(--bg)), var(--b
 .pl-vol { display: flex; align-items: center; margin-left: 4px; }
 .pl-vol input { width: 64px; accent-color: var(--text); height: 3px; }
 .pl-vol.muted input { opacity: .35; }
+.pl-vol.muted .icon, .vol-pop.muted .icon { color: var(--red); }
+/* 작은 창에서 🔈 를 누르면 뜨는 볼륨 창 */
+.vol-pop { position: fixed; z-index: 30; display: flex; align-items: center; gap: 6px; width: 210px; max-width: calc(100vw - 8px); padding: 4px 10px 4px 5px;
+  background: rgba(40,40,44,.97); border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 6px 20px rgba(0,0,0,.4); }
+.vol-pop input { flex: 1; min-width: 0; accent-color: var(--text); height: 3px; }
+.vol-pop.muted input { opacity: .35; }
+.vol-pop b { width: 40px; flex: 0 0 auto; text-align: right; font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--sub); white-space: nowrap; }
+:root[data-theme="light"] .vol-pop { background: rgba(250,250,252,.98); }
+:root[data-theme="bear"] .vol-pop { background: rgba(255,248,236,.99); }
 .pl-hear { font-size: 10px; padding: 1px 5px; border-radius: 6px; margin-left: 4px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pl-hear.ok { color: var(--green); background: rgba(52,199,89,.12); }
 .pl-hear.warn { color: var(--orange); background: rgba(255,159,10,.14); }

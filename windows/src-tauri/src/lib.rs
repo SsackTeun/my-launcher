@@ -243,8 +243,8 @@ fn site_control(app: tauri::AppHandle, site: String, action: String, value: Opti
 }
 
 #[tauri::command]
-async fn volume(set: Option<f64>) -> f64 {
-    tauri::async_runtime::spawn_blocking(move || media::volume(set)).await.unwrap_or(0.0)
+async fn volume(set: Option<f64>, mute: Option<bool>) -> f64 {
+    tauri::async_runtime::spawn_blocking(move || media::volume(set, mute)).await.unwrap_or(0.0)
 }
 
 #[tauri::command]

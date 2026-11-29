@@ -418,12 +418,15 @@ fn endpoint<T: windows::core::Interface>() -> Option<T> {
     }
 }
 
-/// 0~1, 음소거면 음수로
-pub fn volume(set: Option<f64>) -> f64 {
-    on_mta(move || volume_inner(set)).unwrap_or(0.0)
+/// 마지막으로 소리가 나던 크기 (음소거를 풀었는데 크기가 0 이면 여기로 되돌림)
+static LAST_LEVEL: Mutex<f64> = Mutex::new(0.3);
+
+/// 0~1, 음소거면 음수로 — set: 크기 · mute: 음소거 켬/끔 (크기는 그대로)
+pub fn volume(set: Option<f64>, mute: Option<bool>) -> f64 {
+    on_mta(move || volume_inner(set, mute)).unwrap_or(0.0)
 }
 
-fn volume_inner(set: Option<f64>) -> f64 {
+fn volume_inner(set: Option<f64>, set_mute: Option<bool>) -> f64 {
     let Some(v) = endpoint::<IAudioEndpointVolume>() else { return 0.0 };
     unsafe {
         if let Some(x) = set {
@@ -432,7 +435,18 @@ fn volume_inner(set: Option<f64>) -> f64 {
                 let _ = v.SetMute(false, std::ptr::null());
             }
         }
+        if let Some(m) = set_mute {
+            let _ = v.SetMute(m, std::ptr::null());
+            // 크기가 0 인 채로 풀면 여전히 안 들림 → 전에 들리던 크기로
+            if !m && v.GetMasterVolumeLevelScalar().unwrap_or(0.0) < 0.005 {
+                let back = *LAST_LEVEL.lock().unwrap();
+                let _ = v.SetMasterVolumeLevelScalar(back as f32, std::ptr::null());
+            }
+        }
         let lvl = v.GetMasterVolumeLevelScalar().unwrap_or(0.0) as f64;
+        if lvl >= 0.01 {
+            *LAST_LEVEL.lock().unwrap() = lvl;
+        }
         let mute = v.GetMute().map(|b| b.as_bool()).unwrap_or(false);
         if mute {
             -lvl.max(0.0001)

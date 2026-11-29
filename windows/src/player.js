@@ -205,6 +205,8 @@ const Player = (() => {
     fixedSite = opts.site || null;
     poll();
     setInterval(poll, 1000);
+    // 키보드 · 작업 표시줄에서 소리를 바꿔도 아이콘이 따라가게
+    setInterval(() => { if (!document.hidden && document.querySelector(".pl-vol")) readVol(); }, 1500);
     // 가사 줄 · 진행바는 재생 중이면 더 자주
     setInterval(() => { if (st.playing) subs.forEach((f) => f(true)); }, 250);
     setInterval(async () => {
@@ -269,9 +271,86 @@ const Player = (() => {
         <button class="icon ${opts.lyricsOn ? "on" : ""}" data-p="lyrics" title="가사">${PI.lyrics}</button>
         ${opts.detached ? "" : `<button class="icon" data-p="detach" title="플레이어 떼어 내기">${PI.detach}</button>`}
       </div>`;
-    const vol = el.querySelector('[data-p="vol"]');
-    invoke("volume", {}).then((v) => { vol.value = Math.round(Math.abs(v) * 100); vol.closest(".pl-vol").classList.toggle("muted", v < 0); }).catch(() => {});
+    paintVol();
+    readVol();
   }
+
+  // MARK: 볼륨 (Windows 소리 크기)
+
+  /// v: 0~100 · muted: 음소거 (크기 0 도 안 들리므로 같은 모양) · at: 마지막으로 바꾼 때 (읽어 온 옛값이 덮지 않게)
+  const vol = { v: 100, muted: false, at: 0, seq: 0, queued: null, busy: false };
+  const volOff = () => vol.muted || vol.v === 0;
+  function gotVol(x) { vol.v = Math.abs(x) < 0.005 ? 0 : Math.round(Math.abs(x) * 100); vol.muted = x < 0; paintVol(); }
+  async function readVol() {
+    if (vol.busy || Date.now() - vol.at < 600) return;
+    const n = vol.seq;
+    const x = await invoke("volume", {}).catch(() => null);
+    if (x != null && n === vol.seq) gotVol(x);
+  }
+  /// 막대를 끄는 동안 여러 번 불려도 차례대로, 마지막 값만
+  async function sendVol(args) {
+    vol.seq++; vol.at = Date.now(); vol.queued = args;
+    if (vol.busy) return;
+    vol.busy = true;
+    while (vol.queued) {
+      const q = vol.queued; vol.queued = null;
+      const x = await invoke("volume", q).catch(() => null);
+      if (x != null && !vol.queued) gotVol(x);
+    }
+    vol.busy = false; vol.at = Date.now();
+  }
+  function setVol(n) {
+    vol.v = Math.max(0, Math.min(100, Math.round(n)));
+    if (vol.v > 0) vol.muted = false;
+    paintVol();
+    sendVol({ set: vol.v / 100 });
+  }
+  function toggleMute() {
+    const on = !volOff();
+    vol.muted = on;
+    paintVol();
+    sendVol({ mute: on });
+  }
+  const nudgeVol = (e) => setVol((vol.muted ? 0 : vol.v) + (e.deltaY < 0 ? 4 : -4));
+  /// 단추 아이콘 · 막대 · 작은 볼륨 창을 지금 값으로
+  function paintVol() {
+    const off = volOff();
+    const say = off ? "음소거됨" : `볼륨 ${vol.v}%`;
+    document.querySelectorAll(".pl-vol, .vol-pop").forEach((box) => {
+      box.classList.toggle("muted", off);
+      const b = box.querySelector("button");
+      if (b.dataset.off !== String(off)) { b.dataset.off = String(off); b.innerHTML = off ? PI.mute : PI.vol; }
+      const r = box.querySelector("input");
+      b.title = r.offsetParent || box.classList.contains("vol-pop") ? `${say} — 누르면 ${off ? "음소거 해제" : "음소거"}` : `${say} — 누르면 조절 · 휠로 바로 조절`;
+      if (!r.matches(":active")) r.value = off ? 0 : vol.v;
+      const t = box.querySelector("b");
+      if (t) t.textContent = off ? "음소거" : vol.v + "%";
+    });
+  }
+  /// 작은 창: 막대 자리가 없어서 🔈 를 누르면 뜨는 작은 볼륨 창 (Mac 판과 같게: 음소거 · 막대 · %)
+  function closeVolPop() { document.querySelector(".vol-pop")?.remove(); }
+  function toggleVolPop(btn) {
+    if (document.querySelector(".vol-pop")) { closeVolPop(); return; }
+    const p = document.createElement("div");
+    p.className = "vol-pop";
+    p.innerHTML = `<button class="icon"></button><input type="range" min="0" max="100"><b></b>`;
+    document.body.appendChild(p);
+    p.querySelector("button").onclick = toggleMute;
+    p.querySelector("input").addEventListener("input", (e) => setVol(+e.target.value));
+    p.addEventListener("wheel", (e) => { e.preventDefault(); e.stopPropagation(); nudgeVol(e); }, { passive: false });
+    // 단추 위(자리가 없으면 아래)에, 창 밖으로 안 나가게
+    const r = btn.getBoundingClientRect(), w = p.offsetWidth, h = p.offsetHeight;
+    const keep = (x, size, full) => Math.max(4, Math.min(full - size - 4, x));
+    p.style.left = keep(r.right - w, w, innerWidth) + "px";
+    p.style.top = keep(r.top - h - 4 >= 4 ? r.top - h - 4 : r.bottom + 4, h, innerHeight) + "px";
+    paintVol();
+    readVol();
+  }
+  addEventListener("mousedown", (e) => { if (!e.target.closest?.('.vol-pop, [data-p="mute"]')) closeVolPop(); }, true);
+  addEventListener("keydown", (e) => { if (e.key === "Escape") closeVolPop(); });
+  addEventListener("blur", closeVolPop);
+  addEventListener("resize", closeVolPop);
+
   function hearHTML() {
     const db = Math.round(hear.db);
     const cls = db >= 90 ? "bad" : db >= 80 ? "warn" : "ok";
@@ -298,20 +377,19 @@ const Player = (() => {
       if (a === "repeat") control("repeat", st.repeat === "none" ? 2 : st.repeat === "all" ? 1 : 0);
       if (a === "src-prev") switchSite(-1);
       if (a === "src-next") switchSite(1);
-      if (a === "mute") invoke("volume", { set: 0 }).then(() => notify());
+      // 막대가 보이면 음소거, 막대 자리가 없는 작은 창이면 볼륨 창
+      if (a === "mute") { if (b.parentElement.querySelector("input").offsetParent) toggleMute(); else toggleVolPop(b); }
       if (a === "like") like();
       if (a === "yt") openYTMusic();
       if (a === "big" && !handlers.big) openBig();
       if (handlers[a]) handlers[a]();
     });
-    el.addEventListener("input", (e) => { if (e.target.dataset.p === "vol") invoke("volume", { set: e.target.value / 100 }); });
+    el.addEventListener("input", (e) => { if (e.target.dataset.p === "vol") setVol(+e.target.value); });
     el.addEventListener("wheel", (e) => {
       const v = e.target.closest(".pl-vol");
       if (!v) return;
       e.preventDefault(); e.stopPropagation();
-      const r = v.querySelector("input");
-      r.value = Math.max(0, Math.min(100, +r.value + (e.deltaY < 0 ? 4 : -4)));
-      invoke("volume", { set: r.value / 100 });
+      nudgeVol(e);
     }, { passive: false });
   }
 
