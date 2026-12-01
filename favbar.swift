@@ -400,6 +400,8 @@ final class FavBar {
         }
         // 새 데스크탑이 생겼으면 (데스크탑 막대를 쓰고 있을 때) 그 막대도 추가
         if !info.desks.isEmpty { addBarsForNewDesks(info.desks) }
+        // 데스크탑 막대를 자기 모니터로 (끌거나 누르는 중엔 미룸)
+        if !info.desks.isEmpty, NSEvent.pressedMouseButtons == 0 { applyFollow(info.desks) }
         // 모니터 구성이 바뀌었으면 막대 다시 (모니터 이름 칸 길이가 달라짐)
         if !info.desks.isEmpty, updateMonitors(info.desks) {
             for b in all where b.isDesktop { b.rebuild(animate: false) }
@@ -632,6 +634,13 @@ final class FavBar {
         BarReserve.start()
         GreenZoom.start()
         WindowDeskDrop.start()
+        GameHide.start()
+    }
+    /// 게임할 때: 막대(접힌 손잡이 포함)를 안 보이게 · 클릭은 아래 게임으로 통과
+    func setGameHidden(_ on: Bool) {
+        guard let p = panel else { return }
+        p.alphaValue = on ? 0 : 1
+        p.ignoresMouseEvents = on
     }
 
     func show() {
@@ -648,6 +657,7 @@ final class FavBar {
         panel = p
         rebuild(animate: false)
         p.orderFrontRegardless()
+        if GameHide.hidden { setGameHidden(true) }
         let ws = NSWorkspace.shared.notificationCenter
         for n in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
             observers.append(ws.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in
@@ -971,6 +981,8 @@ final class FavBar {
         Self.restFrames = []
         d.set((s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.intValue ?? 0, forKey: k("favScreen"))
         rebuild()
+        // 다른 모니터에 놓아도 자기 모니터로 (가장자리 · 순서만 바뀜)
+        if isDesktop { Self.applyFollow(Spaces.numbered().desks) }
     }
 
     /// 데스크탑 막대들을 한꺼번에 한 가장자리로 (위 · 아래면 가로로 늘어섬). 순서는 지금 늘어선 차례 그대로
@@ -989,8 +1001,34 @@ final class FavBar {
         shared.onChange()
     }
 
+    /// 데스크탑 막대를 그 데스크탑이 있는 모니터에 (저절로 따라감). 모니터를 꽂거나 빼거나 데스크탑을 옮기면 다음 확인(2초) 때 맞춤
+    static var followMonitor: Bool {
+        get { d.object(forKey: "favFollowMonitor") as? Bool ?? true }
+        set { d.set(newValue, forKey: "favFollowMonitor"); if newValue { applyFollow(Spaces.numbered().desks) }; shared.onChange() }
+    }
+    /// 자기 모니터에 있지 않은 데스크탑 막대를 옮김 (가장자리 · 순서 · 줄은 그대로)
+    static func applyFollow(_ desks: [(n: Int, label: String, display: String, id: Int)]) {
+        guard followMonitor, NSScreen.screens.count > 1, !all.contains(where: { $0.grab != nil }) else { return }
+        var nums: [String: Int] = [:]
+        for scr in NSScreen.screens {
+            if let n = scr.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber { nums[Spaces.uuid(of: scr)] = n.intValue }
+        }
+        var moved = false
+        for b in all {
+            // 모니터마다 데스크탑을 따로 쓰지 않는 설정이면 모니터를 알 수 없어서 그대로 둠
+            guard let id = b.desktopID, b.isDesktop, let dk = desks.first(where: { $0.id == id }), let num = nums[dk.display],
+                  b.d.integer(forKey: b.k("favScreen")) != num else { continue }
+            b.d.set(num, forKey: b.k("favScreen"))
+            moved = true
+        }
+        // 움직임 없이 바로: 움직이는 도중에 아이콘이 채워져 크기가 바뀌면, 움직임이 끝나며 옛 크기로 덮어써 막대가 잘렸음
+        if moved { for b in all { b.rebuild(animate: false) } }
+    }
+
     /// 막대들을 한꺼번에 다른 모니터로 (가장자리 · 순서 · 줄은 그대로). desktopOnly 면 데스크탑 막대만
     static func setScreenForAll(_ scr: NSScreen, bars: [FavBar]) {
+        // 직접 모니터를 고르면 저절로 따라가기는 끔
+        if bars.contains(where: \.isDesktop) { followMonitor = false }
         let num = (scr.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.intValue ?? 0
         for b in bars { b.d.set(num, forKey: b.k("favScreen")) }
         for b in all { b.rebuild(animate: true) }
@@ -1002,11 +1040,17 @@ final class FavBar {
     func screenMenuItem() -> NSMenuItem? {
         guard NSScreen.screens.count > 1 else { return nil }
         let targets = isDesktop ? Self.all.filter(\.isDesktop) : [self]
-        let it = NSMenuItem(title: isDesktop ? "데스크탑 막대 전부 다른 모니터로" : "다른 모니터로", action: nil, keyEquivalent: "")
+        let it = NSMenuItem(title: isDesktop ? "데스크탑 막대를 놓을 모니터" : "다른 모니터로", action: nil, keyEquivalent: "")
         let m = NSMenu()
+        if isDesktop {
+            let f = MenuAction("각자 자기 모니터에 (자동)") { Self.followMonitor.toggle() }
+            f.state = Self.followMonitor ? .on : .off
+            m.addItem(f)
+            m.addItem(.separator())
+        }
         for scr in NSScreen.screens {
-            let a = MenuAction(scr.localizedName) { FavBar.setScreenForAll(scr, bars: targets) }
-            a.state = scr == screen ? .on : .off
+            let a = MenuAction(isDesktop ? "전부 \(scr.localizedName) 에" : scr.localizedName) { FavBar.setScreenForAll(scr, bars: targets) }
+            a.state = scr == screen && !(isDesktop && Self.followMonitor) ? .on : .off
             m.addItem(a)
         }
         it.submenu = m
@@ -1176,6 +1220,7 @@ class FavBase: NSView {
         let hv = MenuAction("접힌 손잡이에 마우스를 대면 펴기") { EdgeDock.hoverExpand.toggle() }
         hv.state = EdgeDock.hoverExpand ? .on : .off
         m.addItem(hv)
+        m.addItem(GameHide.menuItem())
         let rs = MenuAction("막대 자리 비워 두기 (다른 앱 창이 침범하지 않게)") { BarReserve.enabled.toggle() }
         rs.state = BarReserve.enabled ? .on : .off
         m.addItem(rs)
@@ -2211,5 +2256,73 @@ enum WindowDeskDrop {
                 DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { FavBar.refreshDesktops() } }
             }
         }
+    }
+}
+
+
+// MARK: 게임할 때 막대 숨기기
+/// 고른 게임(메이플스토리 · 롤 등)이 맨 앞이면 모든 막대를 숨기고(클릭도 통과), 다른 앱으로 넘어가면 다시 보임
+@MainActor
+enum GameHide {
+    static let defaultGames = ["com.nexon.maplestory.kr.v1", "com.riotgames.LeagueofLegends.GameClient"]
+    private static let d = UserDefaults.standard
+    static var enabled: Bool {
+        get { d.object(forKey: "favGameHide") as? Bool ?? true }
+        set { d.set(newValue, forKey: "favGameHide"); apply() }
+    }
+    static var games: [String] {
+        get { d.stringArray(forKey: "favGameApps") ?? defaultGames }
+        set { d.set(newValue, forKey: "favGameApps"); apply() }
+    }
+    private(set) static var hidden = false
+    private static var obs: NSObjectProtocol?
+    static func start() {
+        guard obs == nil else { return }
+        obs = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { apply() }
+        }
+        apply()
+    }
+    static func apply() {
+        let id = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+        // 게임 중에 도구함(플레이어 · PIP)을 눌러도 막대가 다시 나오지 않게: 도구함이 앞으로 온 건 무시
+        if id == Bundle.main.bundleIdentifier, enabled { return }
+        let want = enabled && games.contains(id)
+        guard want != hidden else { return }
+        hidden = want
+        for b in FavBar.all { b.setGameHidden(want) }
+    }
+    /// 막대 메뉴: 게임할 때 숨기기 ▸ 켜기 · 게임 고르기 (켜져 있는 앱 + 고른 게임)
+    static func menuItem() -> NSMenuItem {
+        let item = NSMenuItem(title: "게임할 때 막대 숨기기", action: nil, keyEquivalent: "")
+        item.state = enabled ? .on : .off
+        let m = NSMenu()
+        let on = MenuAction("켜기 (아래 고른 앱이 맨 앞이면 숨김)") { enabled.toggle() }
+        on.state = enabled ? .on : .off
+        m.addItem(on)
+        m.addItem(.separator())
+        let h = NSMenuItem(title: "게임으로 칠 앱", action: nil, keyEquivalent: ""); h.isEnabled = false
+        m.addItem(h)
+        var ids = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap(\.bundleIdentifier)
+            .filter { $0 != Bundle.main.bundleIdentifier }
+        for g in games where !ids.contains(g) { ids.append(g) }
+        func name(_ id: String) -> String {
+            if let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) { return FileManager.default.displayName(atPath: u.path).replacingOccurrences(of: ".app", with: "") }
+            return id == "com.riotgames.LeagueofLegends.GameClient" ? "리그 오브 레전드 (게임 화면)" : id
+        }
+        for id in ids.sorted(by: { name($0).localizedCompare(name($1)) == .orderedAscending }) {
+            let it = MenuAction("    " + name(id)) {
+                var g = games
+                if let k = g.firstIndex(of: id) { g.remove(at: k) } else { g.append(id) }
+                games = g
+            }
+            it.state = games.contains(id) ? .on : .off
+            if let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
+                let ic = NSWorkspace.shared.icon(forFile: u.path); ic.size = NSSize(width: 16, height: 16); it.image = ic
+            }
+            m.addItem(it)
+        }
+        item.submenu = m
+        return item
     }
 }

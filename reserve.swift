@@ -140,7 +140,8 @@ enum BarReserve {
 
     /// 맨 앞 앱의 창들
     private static func tick() {
-        guard enabled, !Spaces.moving, AXIsProcessTrusted(), NSEvent.pressedMouseButtons == 0,
+        // 게임 중이라 막대를 숨겼으면 게임 창을 밀어내지 않음
+        guard enabled, !GameHide.hidden, !Spaces.moving, AXIsProcessTrusted(), NSEvent.pressedMouseButtons == 0,
               let app = NSWorkspace.shared.frontmostApplication,
               app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
         fix(pid: app.processIdentifier)
