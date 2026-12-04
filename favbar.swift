@@ -688,7 +688,7 @@ final class FavBar {
         guard let p = panel else { return }
         let vf = screen.visibleFrame
         p.contentView = collapsed ? FavHandleView(edge: edge, bar: self)
-            : FavBarView(edge: edge, bar: self, ids: favs, extras: { lastExtras = runningExtras(); return lastExtras }(), maxMain: edge.vertical ? vf.height : vf.width)
+            : FavBarView(edge: edge, bar: self, ids: favs, extras: { lastExtras = runningExtras(); return lastExtras }(), maxMain: min(edge.vertical ? vf.height : vf.width, fitLimit ?? .infinity))
         place(animate: animate)
     }
 
@@ -705,6 +705,7 @@ final class FavBar {
     /// (원래 가려던 자리 순서는 지키고, 겹치면 옆으로 밀고, 화면 끝을 넘으면 반대로 당김)
     static func layoutAll(animate: Bool) {
         compactLanes()
+        fitShared()
         defer {
             // 막대 자리가 바뀌었으면 다른 앱 창도 다시 비켜 줌 (옵션)
             if BarReserve.enabled {
@@ -722,6 +723,41 @@ final class FavBar {
                 }
             } else {
                 it.bar.panel?.setFrame(it.f, display: true)
+            }
+        }
+    }
+
+    /// 같은 모니터 · 같은 가장자리 · 같은 줄의 막대들이 합쳐서 화면보다 길면 겹치지 않게 길이를 나눠 줌
+    /// (짧은 막대는 그대로, 긴 막대들만 같은 길이까지 줄이고 나머지는 스크롤)
+    var fitLimit: CGFloat?
+    static func fitShared() {
+        var groups: [String: [FavBar]] = [:]
+        for b in all where b.panel?.contentView is FavBase {
+            groups["\(b.edge.rawValue)|\(NSStringFromRect(b.screen.visibleFrame))|\(b.lane)", default: []].append(b)
+        }
+        let gap: CGFloat = 8
+        for g in groups.values {
+            let vf = g[0].screen.visibleFrame
+            let full = g[0].edge.vertical ? vf.height : vf.width
+            let open = g.filter { $0.panel?.contentView is FavBarView }
+            let fixed = g.filter { !($0.panel?.contentView is FavBarView) }
+                .map { ($0.panel?.contentView as? FavBase)?.naturalMain ?? 0 }.reduce(0, +)
+            var room = full - fixed - gap * CGFloat(max(0, g.count - 1))
+            let nat = open.map { ($0.panel?.contentView as? FavBase)?.naturalMain ?? 0 }
+            var cap: CGFloat? = nil
+            if nat.reduce(0, +) > room + 0.5 {
+                // 짧은 것부터 그대로 주고, 남은 길이를 긴 것들이 똑같이 나눔
+                var left = nat.sorted(), n = CGFloat(left.count)
+                while let s = left.first, s <= room / n { room -= s; left.removeFirst(); n -= 1 }
+                cap = n > 0 ? max(FavBarView.cell * 2, floor(room / n)) : nil
+            }
+            for b in open where abs((b.fitLimit ?? -1) - (cap ?? -1)) > 0.5 {
+                b.fitLimit = cap
+                guard let p = b.panel, let v = p.contentView as? FavBarView else { continue }
+                let want = min(full, cap ?? .infinity)
+                if abs(v.maxMainUsed - want) > 0.5 {
+                    p.contentView = FavBarView(edge: b.edge, bar: b, ids: b.favs, extras: b.lastExtras, maxMain: want)
+                }
             }
         }
     }
@@ -1173,6 +1209,8 @@ class FavBase: NSView {
     let edge: FavBar.Edge
     let bar: FavBar
     var wantSize: NSSize { .zero }
+    /// 줄이지 않았을 때 길이 (같은 가장자리 막대끼리 화면을 나눌 때 씀)
+    var naturalMain: CGFloat { edge.vertical ? wantSize.height : wantSize.width }
     private var down: NSPoint?
     private var moved = false
 
@@ -1373,6 +1411,8 @@ final class FavBarView: FavBase {
     private var listLen: CGFloat { min(docLength, max(Self.cell, maxMain - fixedLen)) }
     private var overflow: Bool { docLength > listLen + 0.5 }
 
+    override var naturalMain: CGFloat { fixedLen + docLength }
+    let maxMainUsed: CGFloat
     override var wantSize: NSSize {
         let main = fixedLen + listLen
         return edge.vertical ? NSSize(width: Self.thick, height: main) : NSSize(width: main, height: Self.thick)
@@ -1382,6 +1422,7 @@ final class FavBarView: FavBase {
         self.ids = ids
         self.extras = extras
         self.maxMain = maxMain
+        self.maxMainUsed = maxMain
         showPlus = bar.showsPlus
         editing = bar.editing
         super.init(edge: edge, bar: bar)

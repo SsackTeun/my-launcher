@@ -431,13 +431,46 @@ const picked = new Set();      // 다음 트랙에서 고른 videoId
 const pickedAlbums = new Set(); // 앨범 탭에서 고른 앨범 id
 function drawTabs() {
   $("#mzTabs").innerHTML = TABS.map((t, i) => `<button data-tab="${i}" class="${i === tab ? "on" : ""}">${t}</button>`).join("");
+  $("#mzSel").hidden = tab !== 0 && tab !== 2;
+  $("#mzSel").classList.toggle("on", selMode);
+}
+// MARK: 고르기 (Mac 과 같음): ☑ 를 누르면 고르기 — 줄을 누르면 체크, Shift+누르기 = 사이를 한꺼번에, 모두 선택
+let selMode = false, lastPick = null;
+function syncPicking() { body.classList.toggle("picking", selMode || picked.size + pickedAlbums.size > 0); }
+function setSelMode(on) {
+  selMode = on; lastPick = null;
+  if (!on) { picked.clear(); pickedAlbums.clear(); body.querySelectorAll("input.pick").forEach((x) => (x.checked = false)); }
+  syncPicking(); drawTabs(); drawBar();
+}
+$("#mzSel").onclick = () => setSelMode(!selMode);
+/// 이 탭에서 고를 수 있는 칸들 (다음 트랙 = 곡, 앨범 = 앨범 카드 · 펼친 수록곡은 그 묶음 안에서)
+function pickBoxes(near) {
+  const panel = near?.closest(".mz-tracks");
+  if (panel) return [...panel.querySelectorAll(".mz-row[data-vid] input.pick")];
+  if (tab === 2) return [...body.querySelectorAll(".mz-album[data-album] input.pick")];
+  return [...body.querySelectorAll(".mz-row[data-vid] input.pick")].filter((c) => !c.closest(".mz-tracks"));
+}
+function setBox(c, on) { if (c.checked === on) return; c.checked = on; c.dispatchEvent(new Event("change", { bubbles: true })); }
+/// 한 칸 고르기 (Shift 면 지난번 고른 칸부터 여기까지 같은 상태로)
+function pickWith(c, on, shift) {
+  const list = pickBoxes(c);
+  const a = lastPick && list.indexOf(lastPick), b = list.indexOf(c);
+  if (shift && a >= 0 && b >= 0) list.slice(Math.min(a, b), Math.max(a, b) + 1).forEach((x) => setBox(x, on));
+  else setBox(c, on);
+  lastPick = c;
+}
+function pickAll() {
+  const list = pickBoxes();
+  const on = !list.every((c) => c.checked);   // 다 골라져 있으면 모두 해제
+  list.forEach((c) => setBox(c, on));
+  lastPick = null;
 }
 $("#mzTabs").onclick = (e) => {
   const b = e.target.closest("[data-tab]");
   if (!b) return;
   tab = +b.dataset.tab;
   try { localStorage.setItem("mzTab", tab); } catch { /* 없음 */ }
-  picked.clear(); pickedAlbums.clear();
+  picked.clear(); pickedAlbums.clear(); selMode = false; lastPick = null; syncPicking();
   drawTabs(); show();
 };
 const body = $("#mzBody");
@@ -470,12 +503,16 @@ async function show() {
 function drawBar() {
   const n = picked.size + pickedAlbums.size;
   const bar = $("#mzBar");
-  bar.hidden = !n || (tab !== 0 && tab !== 2);
+  bar.hidden = !(n || selMode) || (tab !== 0 && tab !== 2);
   const label = [picked.size ? `${picked.size}곡` : "", pickedAlbums.size ? `앨범 ${pickedAlbums.size}개` : ""].filter(Boolean).join(" · ");
   // 지금 플레이리스트와 연결된 다음 트랙에서 고른 곡이면 [빼기]도
   const rm = tab === 0 && qLink && !pickedAlbums.size ? qItems.filter((x) => !x.auto && x.sid && picked.has(x.vid)) : [];
   const canRemove = rm.length && rm.length === picked.size;
-  bar.innerHTML = n ? `<span>${label} 고름</span><span class="mz-sp"></span>${canRemove ? `<button class="pl-open danger" id="barRemove" title="‘${esc(qLink.t)}’ · 다음 트랙에서 빼기">빼기</button>` : ""}<button class="pl-open" id="barPlay" title="고른 곡만 바로 재생 (앨범을 고르면 그 앨범의 모든 곡)">▶ 재생</button><button class="pl-open" id="barAdd">플레이리스트에 넣기 ▾</button><button class="pl-open ghost" id="barClear">고르기 취소</button>` : "";
+  const all = pickBoxes(), allOn = all.length && all.every((c) => c.checked);
+  const allBtn = `<button class="pl-open ghost" id="barAll" title="이 탭의 ${tab === 2 ? "앨범" : "곡"}을 모두 고르기 · 다 골랐으면 모두 해제">${allOn ? "모두 해제" : "모두 선택"}</button>`;
+  bar.innerHTML = !n ? `<span>곡 · 앨범을 눌러 고르세요 · Shift+누르기 = 사이를 한꺼번에</span><span class="mz-sp"></span>${allBtn}<button class="pl-open ghost" id="barClear">고르기 끝</button>` : `<span>${label} 고름</span><span class="mz-sp"></span>${allBtn}${canRemove ? `<button class="pl-open danger" id="barRemove" title="‘${esc(qLink.t)}’ · 다음 트랙에서 빼기">빼기</button>` : ""}<button class="pl-open" id="barPlay" title="고른 곡만 바로 재생 (앨범을 고르면 그 앨범의 모든 곡)">▶ 재생</button><button class="pl-open" id="barAdd">플레이리스트에 넣기 ▾</button><button class="pl-open ghost" id="barClear">고르기 취소</button>`;
+  $("#barAll").onclick = pickAll;
+  $("#barClear").onclick = () => setSelMode(false);
   if (!n) return;
   $("#barPlay").onclick = async () => {
     const vids = [...picked];
@@ -484,9 +521,9 @@ function drawBar() {
     }
     await playVideos(vids);
   };
-  $("#barAdd").onclick = (e) => { const r = e.target.getBoundingClientRect(); addMenu(r.left, r.top - 8 - 200, [...picked], [...pickedAlbums]); };
+  $("#barAdd").onclick = (e) => { const r = e.target.getBoundingClientRect(); addMenu(r.left, r.bottom + 4, [...picked], [...pickedAlbums]); };   // 고르기 줄이 위쪽이라 단추 아래로
   if (canRemove) $("#barRemove").onclick = () => { picked.clear(); body.classList.remove("picking"); removeMany(rm); drawBar(); };
-  $("#barClear").onclick = () => { picked.clear(); pickedAlbums.clear(); drawBar(); body.querySelectorAll("input.pick").forEach((x) => (x.checked = false)); };
+  $("#barClear").onclick = () => setSelMode(false);
 }
 
 // MARK: 다음 트랙
@@ -599,7 +636,7 @@ function renderQueue(q, sig = "") {
       <span class="mz-t"><b>${esc(x.title)}</b><small>${esc(x.artist)}</small></span>
       <span class="mz-d">${esc(x.dur)}</span>${editable(x) ? `<button class="mz-x" data-qx="1" title="‘${esc(link.t)}’에서 빼기${x.cur ? " (지금 곡 — 다음 곡으로 넘어가요)" : ""}">⊖</button>` : ""}</div>`).join("") +
     `<div class="mz-qfoot">전체 ${main.length}곡 · ${hms(total)}${autoTotal ? ` <small>+ 자동재생 ${q.length - main.length}곡 · ${hms(autoTotal)}</small>` : ""}</div>`;
-  body.classList.toggle("picking", picked.size > 0);
+  syncPicking();
   drawBar();
   // 지금 곡으로 스크롤: 따라가기를 켰고, 곡이 바뀌었고, 8초 안에 직접 만지지 않았을 때만
   const cur = q[curK];
@@ -855,7 +892,7 @@ body.addEventListener("change", (e) => {
       if (vids.length && vids.every((v) => picked.has(v))) { vids.forEach((v) => picked.delete(v)); pickedAlbums.add(id); }
     }
     syncAlbumPick(id);
-    body.classList.toggle("picking", picked.size + pickedAlbums.size > 0);
+    syncPicking();
     drawBar();
     return;
   }
@@ -864,7 +901,7 @@ body.addEventListener("change", (e) => {
     const id = c0.closest("[data-album]").dataset.album;
     if (c0.checked) { pickedAlbums.add(id); (albumTrackCache.get(id)?.out || []).forEach((x) => picked.delete(x.v)); } else pickedAlbums.delete(id);
     syncAlbumPick(id);
-    body.classList.toggle("picking", picked.size + pickedAlbums.size > 0);
+    syncPicking();
     drawBar();
     return;
   }
@@ -883,11 +920,24 @@ body.addEventListener("change", (e) => {
   const set = row.dataset.album ? pickedAlbums : picked;
   const k = row.dataset.album || row.dataset.vid;
   c.checked ? set.add(k) : set.delete(k);
-  body.classList.toggle("picking", picked.size + pickedAlbums.size > 0);
+  syncPicking();
   drawBar();
 });
+// 체크칸을 Shift+누르면 사이를 한꺼번에 (누른 칸은 이미 바뀐 뒤)
+body.addEventListener("click", (e) => {
+  const c = e.target.closest("input.pick");
+  if (!c) return;
+  if (e.shiftKey && lastPick && lastPick !== c) { pickWith(c, c.checked, true); return; }
+  lastPick = c;
+}, true);
 body.addEventListener("click", async (e) => {
   if (e.target.closest("input")) return;
+  // 고르기 중엔 줄 · 앨범을 누르면 재생 대신 체크
+  if (selMode && (tab === 0 || tab === 2) && !e.target.closest("button,a,.mz-x")) {
+    const row = e.target.closest(".mz-row[data-vid],.mz-album[data-album]");
+    const c = row?.querySelector("input.pick");
+    if (c) { e.preventDefault(); e.stopPropagation(); pickWith(c, !c.checked, e.shiftKey); return; }
+  }
   if (tab === 0) {
     if (e.target.closest("#qFollow")) {
       qFollow = !qFollow;

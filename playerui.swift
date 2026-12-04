@@ -125,8 +125,11 @@ final class PlayerBar: NSView {
     private func updateDetachIcon() {
         detachBtn?.image = NSImage(systemSymbolName: detached ? "rectangle.on.rectangle.slash" : "rectangle.on.rectangle", accessibilityDescription: nil)
         detachBtn?.toolTip = detached ? "도구함 창으로 합치기" : "플레이어만 따로 떼어 내기"
-        queueBtn?.toolTip = detached ? (big ? "크게 보기 끄기" : "크게 보기 (큰 앨범 · 다음 트랙 · 가사)") : "재생 목록"
-        queueBtn?.contentTintColor = detached && big ? .launcherAccent : nil
+        queueBtn?.toolTip = detached ? (big ? "작게 보기" : "크게 보기 (큰 앨범 · 다음 트랙 · 가사)") : "재생 목록"
+        // Windows 와 같은 그림: 작을 때 = 바깥으로 벌어지는 화살표(크게), 클 때 = 안으로 모이는 화살표(작게)
+        queueBtn?.image = NSImage(systemSymbolName: !detached ? "list.bullet" : big ? "arrow.up.right.and.arrow.down.left" : "arrow.down.left.and.arrow.up.right",
+                                  accessibilityDescription: nil)
+        queueBtn?.contentTintColor = nil
     }
     private let volume = NSSlider(value: 100, minValue: 0, maxValue: 100, target: nil, action: nil)
     private var popover: NSPopover?

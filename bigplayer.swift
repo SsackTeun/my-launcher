@@ -252,6 +252,7 @@ final class BigPlayerView: NSView {
             self?.pickedVids { vids in self?.playVideos(vids) }
         }
         actionBar.onCancel = { [weak self] in self?.setSelecting(false) }
+        actionBar.onAll = { [weak self] in self?.pickAll() }
         actionBar.onRemove = { [weak self] in
             guard let self, let link = self.linked else { return }
             let sel = self.items.filter { !$0.auto && self.pickedQueue.contains($0.index) && !$0.setId.isEmpty }
@@ -269,12 +270,18 @@ final class BigPlayerView: NSView {
     private var selecting = false
     private var pickedQueue = Set<Int>()
     private var pickedAlbums = Set<String>()
+    /// 그린 줄 (모두 선택 · Shift 범위 고르기 때 체크 표시를 바로 바꾸려고) · 지난번 고른 줄
+    private var queueRowByIndex: [Int: QueueRow] = [:]
+    private var albumRows: [String: AlbumRow] = [:]
+    private var lastQueuePick: Int?
+    private var lastAlbumPick: String?
     private var albumEntries: [AlbumEntry] = []
 
     @objc private func toggleSelect() { setSelecting(!selecting) }
     private func setSelecting(_ on: Bool) {
         selecting = on
         pickedQueue = []; pickedAlbums = []; pickedTracks = []
+        lastQueuePick = nil; lastAlbumPick = nil
         selectBtn.contentTintColor = on ? .launcherAccent : nil
         for r in doc.subviews { (r as? QueueRow)?.check = on ? false : nil }
         for r in albumDoc.subviews { (r as? AlbumRow)?.check = on ? false : nil; (r as? QueueRow)?.check = on ? false : nil }
@@ -287,7 +294,34 @@ final class BigPlayerView: NSView {
         actionBar.isHidden = !selecting
         actionBar.text = n == 0 ? "곡 · 앨범을 눌러 고르세요" : [songs > 0 ? "\(songs)곡" : "", pickedAlbums.count > 0 ? "앨범 \(pickedAlbums.count)개" : ""].filter { !$0.isEmpty }.joined(separator: " · ") + " 골랐어요"
         actionBar.canAdd = n > 0
+        let allOn = tab == 2 ? !albumList.isEmpty && albumList.allSatisfy { pickedAlbums.contains($0.id) }
+                             : !items.isEmpty && items.allSatisfy { pickedQueue.contains($0.index) }
+        actionBar.allTitle = allOn ? "모두 해제" : "모두 선택"
         actionBar.canRemove = tab == 0 && linked != nil && !pickedQueue.isEmpty && pickedTracks.isEmpty && pickedAlbums.isEmpty
+    }
+    /// 앨범째 고르기 · 풀기 (앨범째 골랐으면 따로 고른 그 앨범 곡은 앨범에 합침 — 두 번 들어가지 않게)
+    private func setAlbumPicked(_ id: String, _ on: Bool) {
+        if on {
+            pickedAlbums.insert(id)
+            if let vids = albumTracks[id]?.tracks.map(\.videoId) { pickedTracks.removeAll { vids.contains($0) } }
+        } else { pickedAlbums.remove(id) }
+        albumRows[id]?.check = on
+    }
+    /// 모두 선택 · 다 골랐으면 모두 해제 (다음 트랙 = 곡, 앨범 = 앨범)
+    private func pickAll() {
+        if tab == 2 {
+            let on = !albumList.allSatisfy { pickedAlbums.contains($0.id) }
+            for a in albumList { setAlbumPicked(a.id, on) }
+            if !expanded.isEmpty { drawAlbums() }
+        } else {
+            let on = !items.allSatisfy { pickedQueue.contains($0.index) }
+            for it in items {
+                if on { pickedQueue.insert(it.index) } else { pickedQueue.remove(it.index) }
+                queueRowByIndex[it.index]?.check = on
+            }
+        }
+        lastQueuePick = nil; lastAlbumPick = nil
+        syncBar()
     }
     private func selectedVids() -> [String] { items.filter { pickedQueue.contains($0.index) }.map(\.videoId).filter { !$0.isEmpty } }
     private func selectedAlbums() -> [String] { Array(pickedAlbums) }
@@ -498,9 +532,12 @@ final class BigPlayerView: NSView {
         }
 
         let full = NSRect(x: x - 6, y: tabs.frame.maxY + 6, width: w + 6, height: bounds.height - tabs.frame.maxY - 6 - 4)
-        // 고르는 중이면 아래에 '플레이리스트에 넣기' 줄
+        // 고르는 중이면 위쪽(탭 줄 바로 아래)에 '플레이리스트에 넣기' 줄
         var body = full
-        if selecting { body.size.height -= 36; actionBar.frame = NSRect(x: full.minX, y: body.maxY + 4, width: full.width, height: 30) }
+        if selecting {
+            actionBar.frame = NSRect(x: full.minX, y: full.minY, width: full.width, height: 30)
+            body.origin.y += 36; body.size.height -= 36
+        }
         // 다음 트랙: 맨 위 고정 줄 + 그 아래 목록
         let hb = NSRect(x: body.minX + 8, y: body.minY, width: body.width - 8, height: Self.headH)
         searchBtn.frame = NSRect(x: hb.maxX - 24, y: hb.minY, width: 22, height: Self.headH)
@@ -593,6 +630,7 @@ final class BigPlayerView: NSView {
         searchBtn.isHidden = tab != 0 || link == nil
         needsLayout = true
         var no = 0
+        queueRowByIndex = [:]
         for item in items {
             if item.auto && !autoHead {
                 autoHead = true
@@ -602,8 +640,19 @@ final class BigPlayerView: NSView {
             row = QueueRow(item: item, width: 320) { [weak self] in
                 guard let self else { return }
                 if self.selecting {
-                    if self.pickedQueue.contains(item.index) { self.pickedQueue.remove(item.index) } else { self.pickedQueue.insert(item.index) }
-                    row.check = self.pickedQueue.contains(item.index)
+                    let on = !self.pickedQueue.contains(item.index)
+                    // Shift+누르기: 지난번 고른 줄부터 여기까지 같은 상태로
+                    var range = [item]
+                    if NSEvent.modifierFlags.contains(.shift), let last = self.lastQueuePick,
+                       let a = self.items.firstIndex(where: { $0.index == last }), let b = self.items.firstIndex(where: { $0.index == item.index }) {
+                        range = Array(self.items[min(a, b)...max(a, b)])
+                    }
+                    for it in range {
+                        if on { self.pickedQueue.insert(it.index) } else { self.pickedQueue.remove(it.index) }
+                        self.queueRowByIndex[it.index]?.check = on
+                    }
+                    row.check = on
+                    self.lastQueuePick = item.index
                     self.syncBar()
                     return
                 }
@@ -611,6 +660,7 @@ final class BigPlayerView: NSView {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.lastQueueKey = ""; self?.loadQueue() }
             }
             let r: QueueRow = row
+            queueRowByIndex[item.index] = r
             if !item.auto { no += 1; r.number = no }
             if selecting { r.check = pickedQueue.contains(item.index) }
             r.translatesAutoresizingMaskIntoConstraints = true
@@ -1155,19 +1205,24 @@ final class BigPlayerView: NSView {
         }
         albumDoc.addSubview(head)
         var sec = ""
+        albumRows = [:]
         for a in albumList {
             if a.section != sec { sec = a.section; albumDoc.addSubview(SectionHead(sec)) }
             var row: AlbumRow!
             row = AlbumRow(a) { [weak self] in self?.toggleExpand(a) }
             // 고르기 모드: 자켓 위 동그라미를 눌러야 앨범 통째로 고름 (줄의 나머지는 펼치기 · 접기)
+            albumRows[a.id] = row
             row.onCheck = { [weak self] in
                 guard let self else { return }
-                if self.pickedAlbums.contains(a.id) { self.pickedAlbums.remove(a.id) } else {
-                    self.pickedAlbums.insert(a.id)
-                    // 앨범째 골랐으면 따로 고른 그 앨범 곡은 앨범에 합침 (두 번 들어가지 않게)
-                    if let vids = self.albumTracks[a.id]?.tracks.map(\.videoId) { self.pickedTracks.removeAll { vids.contains($0) } }
+                let on = !self.pickedAlbums.contains(a.id)
+                // Shift+누르기: 지난번 고른 앨범부터 여기까지
+                var ids = [a.id]
+                if NSEvent.modifierFlags.contains(.shift), let last = self.lastAlbumPick,
+                   let i = self.albumList.firstIndex(where: { $0.id == last }), let j = self.albumList.firstIndex(where: { $0.id == a.id }) {
+                    ids = self.albumList[min(i, j)...max(i, j)].map(\.id)
                 }
-                row.check = self.pickedAlbums.contains(a.id)
+                for id in ids { self.setAlbumPicked(id, on) }
+                self.lastAlbumPick = a.id
                 self.syncBar()
                 // 펼친 수록곡 체크도 같이
                 if self.expanded.contains(a.id) { self.drawAlbums() }
@@ -1737,6 +1792,9 @@ final class SelectBar: NSView {
     private let cancelBtn = NSButton(title: "취소", target: nil, action: nil)
     private let playBtn = NSButton(title: "▶ 재생", target: nil, action: nil)
     private let removeBtn = NSButton(title: "빼기", target: nil, action: nil)
+    private let allBtn = NSButton(title: "모두 선택", target: nil, action: nil)
+    var onAll: (() -> Void)?
+    var allTitle: String { get { allBtn.title } set { if allBtn.title != newValue { allBtn.title = newValue; needsLayout = true } } }
     /// 내 플레이리스트와 연결된 다음 트랙에서 고른 곡 빼기 (nil 이면 버튼 없음)
     var onRemove: (() -> Void)?
     var canRemove = false { didSet { removeBtn.isHidden = !canRemove; needsLayout = true } }
@@ -1755,7 +1813,9 @@ final class SelectBar: NSView {
         label.textColor = .secondaryLabelColor
         label.lineBreakMode = .byTruncatingTail
         addSubview(label)
-        for b in [removeBtn, playBtn, addBtn, cancelBtn] { b.controlSize = .small; b.bezelStyle = .rounded; b.target = self; addSubview(b) }
+        for b in [allBtn, removeBtn, playBtn, addBtn, cancelBtn] { b.controlSize = .small; b.bezelStyle = .rounded; b.target = self; addSubview(b) }
+        allBtn.action = #selector(allTapped)
+        allBtn.toolTip = "이 탭의 곡 · 앨범을 모두 고르기 · 다 골랐으면 모두 해제 (Shift+누르기 = 사이를 한꺼번에)"
         removeBtn.action = #selector(removeTapped)
         removeBtn.contentTintColor = .systemRed
         removeBtn.toolTip = "고른 곡을 지금 플레이리스트와 다음 트랙에서 빼기"
@@ -1769,14 +1829,17 @@ final class SelectBar: NSView {
     @objc private func cancelTapped() { onCancel?() }
     @objc private func playTapped() { onPlay?() }
     @objc private func removeTapped() { onRemove?() }
+    @objc private func allTapped() { onAll?() }
     override func layout() {
         super.layout()
-        cancelBtn.sizeToFit(); addBtn.sizeToFit(); playBtn.sizeToFit(); removeBtn.sizeToFit()
+        cancelBtn.sizeToFit(); addBtn.sizeToFit(); playBtn.sizeToFit(); removeBtn.sizeToFit(); allBtn.sizeToFit()
         cancelBtn.frame = NSRect(x: bounds.width - cancelBtn.frame.width - 6, y: (bounds.height - 22) / 2, width: cancelBtn.frame.width, height: 22)
         addBtn.frame = NSRect(x: cancelBtn.frame.minX - addBtn.frame.width - 4, y: (bounds.height - 22) / 2, width: addBtn.frame.width, height: 22)
         playBtn.frame = NSRect(x: addBtn.frame.minX - playBtn.frame.width - 4, y: (bounds.height - 22) / 2, width: playBtn.frame.width, height: 22)
         removeBtn.frame = NSRect(x: playBtn.frame.minX - (removeBtn.isHidden ? 0 : removeBtn.frame.width + 4), y: (bounds.height - 22) / 2, width: removeBtn.frame.width, height: 22)
-        let left = removeBtn.isHidden ? playBtn.frame.minX : removeBtn.frame.minX
+        let left0 = removeBtn.isHidden ? playBtn.frame.minX : removeBtn.frame.minX
+        allBtn.frame = NSRect(x: left0 - allBtn.frame.width - 4, y: (bounds.height - 22) / 2, width: allBtn.frame.width, height: 22)
+        let left = allBtn.frame.minX
         label.frame = NSRect(x: 10, y: (bounds.height - 16) / 2, width: max(20, left - 14), height: 16)
     }
 }
@@ -1834,10 +1897,17 @@ final class PickListOverlay: NSView {
     func place(anchor: NSRect, top: CGFloat, rightLimit: CGFloat) {
         let w: CGFloat = 280
         let want = Self.headH + CGFloat(items.count) * Self.rowH + (newTitle == nil ? 6 : Self.footH)
-        let bottom = anchor.minY - 6
-        let h = max(120, min(want, bottom - top))
         let x = max(8, min(anchor.maxX, rightLimit) - w)
-        panel.frame = NSRect(x: x, y: bottom - h, width: w, height: h)
+        // 단추 위에 자리가 넉넉하면 위로, 아니면 아래로 (고르기 줄이 위쪽이면 아래로 열림 — 위로 열면 창 밖으로 나가 '새 플레이리스트' 가 안 눌렸음)
+        let above = anchor.minY - 6 - top, below = bounds.height - 8 - (anchor.maxY + 6)
+        let h: CGFloat
+        if above >= min(want, 200) || above >= below {
+            h = max(min(120, above), min(want, above))
+            panel.frame = NSRect(x: x, y: anchor.minY - 6 - h, width: w, height: h)
+        } else {
+            h = max(min(120, below), min(want, below))
+            panel.frame = NSRect(x: x, y: anchor.maxY + 6, width: w, height: h)
+        }
         head.frame = NSRect(x: 12, y: 8, width: w - 24, height: 15)
         let footH = newTitle == nil ? 6 : Self.footH
         scroll.frame = NSRect(x: 4, y: Self.headH, width: w - 8, height: h - Self.headH - footH)
