@@ -1341,7 +1341,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         for pr in list {
             let row = HoverButton(title: "", symbol: nil) { [unowned self] _ in applyPreset(pr); pop.close() }
-            row.onEnter = { [unowned self] in previewPreset(pr) }
+            row.onEnter = { [unowned self] in PresetPreview.later { self.previewPreset(pr) } }
             row.onExit = { PresetPreview.hide() }
             row.isBordered = false
             row.wantsLayer = true
@@ -1448,6 +1448,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             sites.append((cell, names[i]))
         }
         cellRow(sites)
+        separator()
+        // ── 가림막 · 비추기 (Windows 와 같음): ＋ 가림막 · ＋ 영역 비추기, 하나라도 있으면 잠금 · 숨기기
+        header("가림막 · 비추기")
+        var cov: [(ActionButton, String)] = []
+        func covCell(_ sym: String, _ label: String, _ tip: String, _ act: @escaping () -> Void) {
+            let c = ActionButton(title: "", symbol: sym) { _ in pop.close(); act() }
+            c.symbolConfiguration = .init(pointSize: 16, weight: .semibold)
+            c.contentTintColor = .labelColor
+            c.toolTip = tip
+            cov.append((c, label))
+        }
+        covCell("rectangle.fill", "＋ 가림막", "새 가림막 — 끌어서 옮기고 오른쪽 아래로 크기를 맞춘 뒤 🔒 잠그기") { Covers.add() }
+        covCell("rectangle.dashed", "＋ 비추기", "영역 비추기 — 화면에서 영역(예: 채팅창)을 끌어 고르면 그 부분을 항상 위 작은 창에 실시간으로 띄워요 (보기 전용)") { Covers.pick() }
+        if Covers.any {
+            covCell(Covers.locked ? "lock.open" : "lock.fill", Covers.locked ? "잠금 풀기" : "잠그기",
+                    Covers.locked ? "가림막 · 비추기 잠금 풀기 — 옮기고 크기 · 색 · 투명도를 바꿀 수 있어요" : "가림막 · 비추기 잠그기 — 클릭이 아래 창(게임)으로 통과해요") { Covers.set(locked: !Covers.locked) }
+            covCell(Covers.hidden ? "eye" : "eye.slash", Covers.hidden ? "보이기" : "숨기기", "가림막 · 비추기 모두 숨기기 / 다시 보이기") { Covers.set(hidden: !Covers.hidden) }
+        }
+        cellRow(cov)
         separator()
         // ── 도구: 메일 · 창 정리 · Finder · 업데이트
         header("도구")
@@ -1730,7 +1749,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var y: CGFloat = 118
         for pr in list {
             let row = HoverButton(title: "", symbol: nil) { [unowned self] _ in applyPreset(pr); pop.close() }
-            row.onEnter = { [unowned self] in previewPreset(pr) }
+            row.onEnter = { [unowned self] in PresetPreview.later { self.previewPreset(pr) } }
             row.onExit = { PresetPreview.hide() }
             row.isBordered = false
             row.wantsLayer = true
@@ -2948,6 +2967,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var sectionGap: CGFloat { compactUI ? 6 : 10 }
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        // 가림막 · 비추기: 잠금 · 숨기기가 바뀌면 🧰 메뉴 다시, 기억해 둔 것 되살리기 (잠긴 채로)
+        Covers.onChange = { [unowned self] in buildStatusMenu() }
+        DispatchQueue.main.async { Covers.restoreAll() }
         YouTubeWindow.shared.onChange = { [unowned self] in buildStatusMenu() }
         // 새 버전 확인: 있으면 🧰 옆에 점 · 메뉴 맨 위 · 빠른 막대에 ⬇︎
         SelfUpdate.shared.onChange = { [unowned self] in
@@ -4439,6 +4461,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         m.addItem(.separator())
         widgetItems().forEach(m.addItem)
         m.addItem(.separator())
+        // 가림막 · 비추기가 있을 때만: 잠금 · 숨기기 (추가는 플레이어 ☰ 판에서)
+        if Covers.any {
+            let h = NSMenuItem(title: "가림막 · 비추기", action: nil, keyEquivalent: ""); h.isEnabled = false; m.addItem(h)
+            let lk = Item("    잠금 (클릭이 아래 창으로 통과)") { Covers.set(locked: !Covers.locked) }
+            lk.state = Covers.locked ? .on : .off
+            m.addItem(lk)
+            let hd = Item("    숨기기") { Covers.set(hidden: !Covers.hidden) }
+            hd.state = Covers.hidden ? .on : .off
+            m.addItem(hd)
+        }
         // 지금 재생 중 곡 조작(재생 · 다음 · 이전 · 가사 · YouTube Music 창)은 플레이어 창에 있어서 뺌
         // YouTube · Netflix 열기 · 플레이어 창 접기 · 뒤쪽 클릭 · PIP 옵션은 플레이어 ☰ 판 · 각 창 · 설정에 있어서 뺌 (켜져 있는 창 조작만)
         let yt = YouTubeWindow.shared
@@ -5202,7 +5234,15 @@ enum PresetPreview {
             panels.append(p)
         }
     }
-    static func hide() { panels.forEach { $0.orderOut(nil) }; panels = [] }
+    static func hide() { pending?.cancel(); pending = nil; panels.forEach { $0.orderOut(nil) }; panels = [] }
+    /// 줄 위에 잠깐 머물러야 띄움 (마우스가 지나가기만 해도 화면에 상자가 뜨면 거슬려서)
+    private static var pending: DispatchWorkItem?
+    static func later(_ f: @escaping () -> Void) {
+        pending?.cancel()
+        let job = DispatchWorkItem { MainActor.assumeIsolated { pending = nil; f() } }
+        pending = job
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: job)
+    }
     private final class BoxView: NSView {
         let title: String, strong: Bool, color: NSColor
         init(title: String, strong: Bool, color: NSColor) { self.title = title; self.strong = strong; self.color = color; super.init(frame: .zero) }

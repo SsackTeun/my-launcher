@@ -162,9 +162,9 @@ enum Spaces {
                 guard i < abs(count) else { then(); return }
                 i += 1
                 let key: CGKeyCode = count > 0 ? 124 : 123   // → / ←
-                let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true)
+                let down = CGEvent(keyboardEventSource: keySource, virtualKey: key, keyDown: true)
                 down?.flags = [.maskControl, .maskSecondaryFn]
-                let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false)
+                let up = CGEvent(keyboardEventSource: keySource, virtualKey: key, keyDown: false)
                 up?.flags = [.maskControl, .maskSecondaryFn]
                 post(down); post(up)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { next() }
@@ -210,9 +210,9 @@ enum Spaces {
             guard i < abs(count) else { then(); return }
             i += 1
             let key: CGKeyCode = count > 0 ? 124 : 123
-            let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true)
+            let down = CGEvent(keyboardEventSource: keySource, virtualKey: key, keyDown: true)
             down?.flags = [.maskControl, .maskSecondaryFn]
-            let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false)
+            let up = CGEvent(keyboardEventSource: keySource, virtualKey: key, keyDown: false)
             up?.flags = [.maskControl, .maskSecondaryFn]
             post(down); post(up)
             DispatchQueue.main.asyncAfter(deadline: .now() + gap) { next() }
@@ -375,6 +375,9 @@ extension Spaces {
     }
 
     private static func post(_ e: CGEvent?) { e?.post(tap: .cghidEventTap) }
+    /// 데스크탑 넘기기용 ⌃← / ⌃→ 는 따로 쓰는 키 상태로 보냄 — 공용 상태로 보내면 'Ctrl 눌림' 이 남아서
+    /// 게임(메이플 등)이 앞에 오며 키 상태를 읽을 때 Ctrl 을 한 번 누른 걸로 받음
+    nonisolated(unsafe) static let keySource = CGEventSource(stateID: .privateState)
 
     /// 창 맨 위에서 잡고 끌 수 있는 빈 자리 찾기 (탭 · 버튼 · 입력칸은 피함 — Chrome 처럼 맨 위가 탭 줄인 앱)
     /// 창을 끌 수 있을 것 같은 자리 후보들 (버튼 · 탭 · 글자 같은 누르면 일이 생기는 곳은 뺌)
@@ -548,9 +551,9 @@ extension Spaces {
                 }
                 i += 1
                 let key: CGKeyCode = steps > 0 ? 124 : 123   // → / ←
-                let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true)
+                let down = CGEvent(keyboardEventSource: keySource, virtualKey: key, keyDown: true)
                 down?.flags = [.maskControl, .maskSecondaryFn]
-                let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false)
+                let up = CGEvent(keyboardEventSource: keySource, virtualKey: key, keyDown: false)
                 up?.flags = [.maskControl, .maskSecondaryFn]
                 post(down); post(up)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { next() }

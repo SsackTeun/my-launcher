@@ -2023,6 +2023,7 @@ try { big = localStorage.getItem("playerBig") === "1"; } catch { /* 없음 */ }
     applyAlpha(); applyClickThrough();
     placeVideo("yt-video", pr.yt); placeVideo("netflix", pr.nf);
   }
+  let prevT = 0;   // 프리셋 미리보기 기다리는 중
   function drawHub() {
     const lv = curLevel();
     hub.querySelectorAll("[data-lv]").forEach((b) => b.classList.toggle("on", +b.dataset.lv === lv));
@@ -2033,10 +2034,10 @@ try { big = localStorage.getItem("playerBig") === "1"; } catch { /* 없음 */ }
     $("#hubAA").value = alphaA; $("#hubAAv").textContent = alphaA >= 100 ? "불투명" : alphaA + "%";
     $("#hubCT").checked = ct;
     drawCover();
-    // 프리셋 줄에 마우스를 올리면 자리 미리보기 (Mac 과 같음)
+    // 프리셋 줄에 0.8초 머물면 자리 미리보기 (지나가기만 하면 안 뜸 — Mac 과 같음)
     hub.querySelectorAll(".hub-pr").forEach((row, i) => {
-      row.onmouseenter = () => invoke("preview_show", { boxes: previewBoxes(list[i]) }).catch(() => {});
-      row.onmouseleave = () => invoke("preview_hide").catch(() => {});
+      row.onmouseenter = () => { clearTimeout(prevT); prevT = setTimeout(() => invoke("preview_show", { boxes: previewBoxes(list[i]) }).catch(() => {}), 800); };
+      row.onmouseleave = () => { clearTimeout(prevT); invoke("preview_hide").catch(() => {}); };
     });
   }
   // MARK: 배치 미리보기 · 자리 정하기 (Mac 과 같음) — 창마다 색: 플레이어 파랑 · YouTube 빨강 · Netflix 보라
@@ -2091,7 +2092,7 @@ try { big = localStorage.getItem("playerBig") === "1"; } catch { /* 없음 */ }
   });
   T.event.listen("place-closed", () => { placing = null; });
   // ☰ 판이 닫히면 미리보기도 (마우스가 줄 위에 있던 채로 닫혀도)
-  new MutationObserver(() => { if (hub.hidden) invoke("preview_hide").catch(() => {}); }).observe(hub, { attributes: true, attributeFilter: ["hidden"] });
+  new MutationObserver(() => { if (hub.hidden) { clearTimeout(prevT); invoke("preview_hide").catch(() => {}); } }).observe(hub, { attributes: true, attributeFilter: ["hidden"] });
   // 가림막: ＋ 추가 · 잠금 · 숨기기 (모든 가림막 같이, 잠금 · 숨기기는 트레이에도 있음)
   let cov = { locked: true, hidden: false };
   function drawCover() {
