@@ -1323,7 +1323,7 @@ class FavBase: NSView {
             m.addItem(MenuAction("데스크탑 \(n) 닫기… (Mission Control 열기)") { FavBar.closeDesktopHelp(n) })
         }
         m.addItem(MenuAction("자주 쓰는 앱 막대 모두 끄기") { [bar] in bar.enabled = false })
-        NSMenu.popUpContextMenu(m, with: e, for: self)
+        FavBar.popMenu(m, from: self, edge: bar.edge)
     }
 
     // 접혀 있을 때 끌어 오면 펴짐 (막대에서는 FavBarView 가 다시 정의)
@@ -1934,13 +1934,13 @@ final class FavAppCell: NSView, NSDraggingSource {
         if let mv = FavBar.moveMenu(for: id, except: bar.desktop) { m.addItem(mv); m.addItem(.separator()) }
         if bar.isDesktop {
             m.addItem(FavBar.menuItem(for: id))
-            NSMenu.popUpContextMenu(m, with: e, for: self)
+            FavBar.popMenu(m, from: self, edge: bar.edge)
             return
         }
         if isExtra {
             m.addItem(MenuAction("이 막대에 고정") { [id] in bar.insert(id, at: bar.favs.count) })
             m.addItem(MenuAction("켜진 앱 보이지 않기 (이 막대)") { bar.showRunning = false })
-            NSMenu.popUpContextMenu(m, with: e, for: self)
+            FavBar.popMenu(m, from: self, edge: bar.edge)
             return
         }
         let f = bar.favs
@@ -1953,7 +1953,7 @@ final class FavAppCell: NSView, NSDraggingSource {
         m.addItem(MenuAction("자주 쓰는 앱에서 빼기") { [id] in bar.remove(id) })
         m.addItem(.separator())
         m.addItem(MenuAction(bar.editing ? "편집 끝내기" : "편집 (넣기 · 빼기)") { bar.editing.toggle() })
-        NSMenu.popUpContextMenu(m, with: e, for: self)
+        FavBar.popMenu(m, from: self, edge: bar.edge)
     }
 }
 
@@ -2408,5 +2408,25 @@ enum GameHide {
         w.center()
         NSApp.activate(ignoringOtherApps: true)
         w.makeKeyAndOrderFront(nil)
+    }
+}
+
+
+extension FavBar {
+    /// 막대 메뉴를 막대 바로 안쪽에 띄움 (아래 막대면 위로, 위 막대면 아래로, 옆 막대면 안쪽으로)
+    /// popUpContextMenu 는 아래 가장자리 막대에서 메뉴가 화면 맨 위로 튀어 뜨는 일이 있었음
+    static func popMenu(_ m: NSMenu, from v: NSView, edge: Edge) {
+        let r: NSRect
+        if let w = v.window { r = w.convertToScreen(v.convert(v.bounds, to: nil)) }
+        else { let p = NSEvent.mouseLocation; r = NSRect(x: p.x, y: p.y, width: 0, height: 0) }
+        let sz = m.size, gap: CGFloat = 6
+        var at: NSPoint   // 메뉴의 왼쪽 위 (화면 좌표)
+        switch edge {
+        case .bottom: at = NSPoint(x: r.minX, y: r.maxY + gap + sz.height)
+        case .top: at = NSPoint(x: r.minX, y: r.minY - gap)
+        case .left: at = NSPoint(x: r.maxX + gap, y: r.maxY)
+        case .right: at = NSPoint(x: r.minX - gap - sz.width, y: r.maxY)
+        }
+        m.popUp(positioning: nil, at: at, in: nil)
     }
 }
