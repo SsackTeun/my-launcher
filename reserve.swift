@@ -273,14 +273,24 @@ enum GreenZoom {
                                         eventsOfInterest: CGEventMask(mask), callback: greenTapCallback, userInfo: nil) else { return }
         tap = t
         let src = CFMachPortCreateRunLoopSource(nil, t, 0)
-        CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
         source = src
-        CGEvent.tapEnable(tap: t, enable: true)
+        // 탭은 따로 둔 스레드에서: 메인 스레드가 바쁘면(데스크탑 새로 읽기 · 응답 없는 앱 AX 호출 등)
+        // 모든 앱의 클릭 · 끌기가 그만큼 늦어지거나 끊기던 문제
+        let th = Thread {
+            tapLoop = CFRunLoopGetCurrent()
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), src, .commonModes)
+            CGEvent.tapEnable(tap: t, enable: true)
+            CFRunLoopRun()
+        }
+        th.name = "GreenZoom tap"
+        th.qualityOfService = .userInteractive
+        th.start()
     }
+    nonisolated(unsafe) private static var tapLoop: CFRunLoop?
     static func stop() {
-        if let t = tap { CGEvent.tapEnable(tap: t, enable: false) }
-        if let s = source { CFRunLoopRemoveSource(CFRunLoopGetMain(), s, .commonModes) }
-        tap = nil; source = nil
+        if let t = tap { CGEvent.tapEnable(tap: t, enable: false); CFMachPortInvalidate(t) }
+        if let l = tapLoop { if let s = source { CFRunLoopRemoveSource(l, s, .commonModes) }; CFRunLoopStop(l) }
+        tap = nil; source = nil; tapLoop = nil
     }
     nonisolated fileprivate static func reenable() { if let t = tap { CGEvent.tapEnable(tap: t, enable: true) } }
 
