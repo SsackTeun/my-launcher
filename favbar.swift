@@ -271,9 +271,8 @@ final class FavBar {
                 // 잡지 못한 창(롤 · 게임처럼 직접 그린 머리)은 Mission Control 에서 한 번만 손으로
                 Spaces.guideMissionControl(app: r.localizedName ?? "앱", desk: n)
             } else if let msg {
-                let a = NSAlert(); a.messageText = msg
-                NSApp.activate(ignoringOtherApps: true)
-                a.runModal()
+                // 멈추지 않는 안내창: runModal 은 창이 다른 데스크탑 · 뒤에 숨으면 도구함 전체가 그 창만 기다리며 먹통이 됨
+                Notice.show(msg)
             }
             // 창 정보가 늦게 바뀌는 앱도 있어 몇 번 더
             for t in [0.5, 1.2, 2.5] {
@@ -555,7 +554,15 @@ final class FavBar {
 
     var collapsed: Bool {
         get { d.bool(forKey: k("favCollapsed")) }
-        set { d.set(newValue, forKey: k("favCollapsed")); if newValue { peek = false }; rebuild() }
+        set {
+            // 펼 때: 손잡이가 있던 자리를 기억해 막대가 그 자리에서 펴지게 (같은 줄 막대들이 가운데 정렬로 통째로 밀려 끝에서 펴지던 문제)
+            if !newValue, d.bool(forKey: k("favCollapsed")), let f = panel?.frame {
+                Self.expandAnchor = (ObjectIdentifier(self), edge.vertical ? f.midY : f.midX)
+            } else if newValue, Self.expandAnchor?.bar == ObjectIdentifier(self) {
+                Self.expandAnchor = nil
+            }
+            d.set(newValue, forKey: k("favCollapsed")); if newValue { peek = false }; rebuild()
+        }
     }
 
     // MARK: 손잡이에 마우스를 대면 잠깐 펴기 (옵션) — 벗어나면 다시 접음
@@ -762,6 +769,9 @@ final class FavBar {
         }
     }
 
+    /// 방금 손잡이에서 편 막대와 그 손잡이 가운데 자리 (다시 접거나 끌어 옮기면 지움)
+    static var expandAnchor: (bar: ObjectIdentifier, mid: CGFloat)?
+
     /// 막대가 놓일 자리 계산값 (끌고 있는 막대가 있으면 그 막대를 '지금 놓으면' 자리로 넣어서)
     struct Plan { var edge: Edge; var pos: CGFloat; var order: Double?; var size: NSSize; var screen: NSScreen; var lane = 0 }
     static func computeFrames(override: (bar: FavBar, plan: Plan)? = nil, orders: [ObjectIdentifier: Double] = [:]) -> [(bar: FavBar, f: NSRect)] {
@@ -828,7 +838,13 @@ final class FavBar {
             // (막대마다의 시작 · 가운데 · 끝 자리는 무시 — 순서를 바꾸다가 한 막대만 모서리로 튕겨 나가지 않게)
             if items.count > 1 {
                 let total = items.map { len($0.f) }.reduce(0, +) + gap * CGFloat(items.count - 1)
-                var at = min(max((minB + maxB) / 2 - total / 2, minB), max(minB, maxB - total))
+                var center = (minB + maxB) / 2 - total / 2
+                // 방금 편 막대가 있으면 그 막대가 손잡이 자리에서 펴지도록 줄 전체를 맞춤
+                if let a = expandAnchor, let i = items.firstIndex(where: { ObjectIdentifier($0.bar) == a.bar }) {
+                    let before = items[..<i].map { len($0.f) + gap }.reduce(0, +)
+                    center = a.mid - before - len(items[i].f) / 2
+                }
+                var at = min(max(center, minB), max(minB, maxB - total))
                 for it in items {
                     var f = it.f
                     shift(&f, to: at)
@@ -997,6 +1013,7 @@ final class FavBar {
     func endMove() {
         guard grab != nil else { return }
         grab = nil
+        Self.expandAnchor = nil
         Self.liveTargets = [:]
         EdgeIndicator.shared.hide()
         for b in Self.all { (b.panel?.contentView as? FavBarView)?.setDropGlow(false) }
@@ -2365,5 +2382,31 @@ enum GameHide {
         }
         item.submenu = m
         return item
+    }
+}
+
+
+/// 도구함을 멈추지 않는 안내창 (모든 데스크탑에 보이고 맨 앞, '확인' 으로 닫기)
+@MainActor enum Notice {
+    private static var open: [NSAlert] = []
+    static func show(_ msg: String, info: String = "") {
+        let a = NSAlert()
+        a.messageText = msg
+        a.informativeText = info
+        let ok = a.addButton(withTitle: "확인")
+        a.layout()
+        let w = a.window
+        w.level = .floating
+        w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        ok.target = w
+        ok.action = #selector(NSWindow.orderOut(_:))
+        ok.keyEquivalent = "\r"
+        open.append(a)
+        NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: w, queue: .main) { _ in
+            MainActor.assumeIsolated { if !w.isVisible { open.removeAll { $0 === a } } }
+        }
+        w.center()
+        NSApp.activate(ignoringOtherApps: true)
+        w.makeKeyAndOrderFront(nil)
     }
 }

@@ -2426,7 +2426,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard desks.indices.contains(k), let r = running(id) else { return }
         Spaces.move(pid: r.processIdentifier, to: desks[k], desks: desks) { [weak self] msg in
             if let msg {
-                let a = NSAlert(); a.messageText = msg; a.runModal()
+                Notice.show(msg)
             }
             // 창 정보가 늦게 바뀌는 앱도 있어 한 번 더
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self?.refresh() }

@@ -232,7 +232,7 @@ enum BulkWindows {
         }
         let n = count(kind)
         guard n > 0 else {
-            let a = NSAlert(); a.messageText = kind == .quit ? "종료할 앱이 없어요." : (kind == .restore ? "최소화한 창이 없어요." : "열린 창이 없어요."); a.runModal()
+            Notice.show(kind == .quit ? "종료할 앱이 없어요." : (kind == .restore ? "최소화한 창이 없어요." : "열린 창이 없어요."))
             return
         }
         if kind != .minimize && kind != .restore {
