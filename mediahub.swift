@@ -1,5 +1,5 @@
 // 재생기 사이 정책 (Windows 판과 같게)
-// - 재생기: YouTube Music · YouTube · Netflix
+// - 재생기: YouTube Music · YouTube · 쇼츠 · Netflix
 // - 새로 재생을 시작한 재생기가 '지금 재생기'가 되고, 나머지 재생 중인 재생기는 일시정지
 // - 스페이스(플레이어 창): 지금 재생기를 재생 / 멈춤
 import Cocoa
@@ -7,7 +7,7 @@ import Cocoa
 @MainActor
 final class MediaHub {
     static let shared = MediaHub()
-    enum Source: String, CaseIterable { case music, youtube, netflix }
+    enum Source: String, CaseIterable { case music, youtube, shorts, netflix }
 
     weak var music: YTMusic?
     /// 지금 재생기 (마지막으로 재생을 시작한 것)
@@ -27,6 +27,7 @@ final class MediaHub {
     private func video(_ s: Source) -> VideoWindow? {
         switch s {
         case .youtube: return VideoWindow.shared.isOpen ? VideoWindow.shared : nil
+        case .shorts: return VideoWindow.shorts.isOpen ? VideoWindow.shorts : nil
         case .netflix: return VideoWindow.netflix.isOpen ? VideoWindow.netflix : nil
         case .music: return nil
         }
@@ -36,7 +37,7 @@ final class MediaHub {
     private func states(_ done: @escaping ([Source: Bool]) -> Void) {
         var out: [Source: Bool] = [:]
         if music?.isActive == true, let p = music?.state?.playing { out[.music] = p }
-        let vids = [Source.youtube, .netflix].filter { video($0) != nil }
+        let vids = [Source.youtube, .shorts, .netflix].filter { video($0) != nil }
         var left = vids.count
         guard left > 0 else { done(out); return }
         for s in vids {
@@ -70,7 +71,7 @@ final class MediaHub {
         switch s {
         case .music:
             if music?.state?.playing != on { music?.press("playPause") }
-        case .youtube, .netflix:
+        case .youtube, .shorts, .netflix:
             video(s)?.setPlaying(on)
         }
     }

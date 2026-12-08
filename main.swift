@@ -1912,7 +1912,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard presetWatch == nil else { return }
         VideoWindow.presetFrame = { [weak self] v, mini in
             let p = self?.activePreset
-            let vv = v === VideoWindow.shared ? p?.yt : p?.nf
+            let vv = v === VideoWindow.shared ? p?.yt : v === VideoWindow.netflix ? p?.nf : nil   // 쇼츠 창은 프리셋에 자리 없음
             return mini ? vv?.mini : vv?.main
         }
         presetWatch = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
@@ -2166,7 +2166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         yt.contentTintColor = .systemRed
         yt.toolTip = "YouTube 열기 (영상을 PIP 로 띄울 수 있어요)"
         // 쇼츠: 세로로 긴 빨간 칸 안에 ▶ (가로 모양 YouTube 단추와 구분) — 누르면 쇼츠 피드로
-        let sh = ActionButton(title: "", symbol: nil) { _ in YouTubeWindow.shared.show(URL(string: "https://www.youtube.com/shorts")) }
+        let sh = ActionButton(title: "", symbol: nil) { _ in VideoWindow.shorts.show() }
         sh.isBordered = false
         sh.image = NSImage(size: NSSize(width: 14, height: 14), flipped: false) { r in
             let box = NSRect(x: r.midX - 4.5, y: r.minY + 0.5, width: 9, height: 13)
@@ -2999,6 +2999,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         VideoWindow.netflix.onChange = { [unowned self] in buildStatusMenu() }
+        VideoWindow.shorts.onChange = { [unowned self] in buildStatusMenu() }
         startMemoryWatch()
         OnScreen.start()
         MailWatch.shared.onChange = { [unowned self] in
@@ -4478,6 +4479,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let h = NSMenuItem(title: "YouTube", action: nil, keyEquivalent: ""); h.isEnabled = false; m.addItem(h)
             m.addItem(Item(yt.inMini ? "    큰 창으로 돌아가기" : "    작은 창으로 보기 (PIP)") { yt.toggleMini() })
             m.addItem(Item("    YouTube 끄기") { yt.quit() })
+        }
+        let ys = VideoWindow.shorts
+        if ys.isOpen {
+            let h = NSMenuItem(title: "YouTube 쇼츠", action: nil, keyEquivalent: ""); h.isEnabled = false; m.addItem(h)
+            m.addItem(Item(ys.inMini ? "    큰 창으로 돌아가기" : "    작은 창으로 보기 (PIP)") { ys.toggleMini() })
+            m.addItem(Item("    쇼츠 끄기") { ys.quit() })
         }
         let nf = VideoWindow.netflix
         if nf.isOpen {

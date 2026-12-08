@@ -32,16 +32,20 @@ typealias YouTubeWindow = VideoWindow
 
 @MainActor
 final class VideoWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate, NSTextFieldDelegate {
-    enum Site { case youtube, netflix }
+    enum Site { case youtube, shorts, netflix }
     let site: Site
     static let shared = VideoWindow(site: .youtube)
+    /// 쇼츠는 YouTube 창과 따로 (보던 YouTube 창이 쇼츠로 바뀌지 않게), 세로 영상이라 휴대폰 크기 — Windows 와 같음
+    static let shorts = VideoWindow(site: .shorts)
     static let netflix = VideoWindow(site: .netflix)
     init(site: Site) { self.site = site; super.init() }
+    /// YouTube 페이지 (보통 창 · 쇼츠 창) — 영상 요소 · 플레이어 조작이 같음
+    var isYT: Bool { site != .netflix }
 
-    var name: String { site == .youtube ? "YouTube" : "Netflix" }
-    var home: URL { URL(string: site == .youtube ? "https://www.youtube.com/" : "https://www.netflix.com/browse")! }
+    var name: String { site == .youtube ? "YouTube" : site == .shorts ? "YouTube 쇼츠" : "Netflix" }
+    var home: URL { URL(string: site == .youtube ? "https://www.youtube.com/" : site == .shorts ? "https://www.youtube.com/shorts" : "https://www.netflix.com/browse")! }
     /// 설정 이름 앞머리 (YouTube 는 예전 그대로 yt…)
-    private func k(_ s: String) -> String { (site == .youtube ? "yt" : "nf") + s }
+    private func k(_ s: String) -> String { (site == .youtube ? "yt" : site == .shorts ? "ys" : "nf") + s }
 
     private var webView: YTWebView?
     private var window: NSWindow?
@@ -160,7 +164,7 @@ final class VideoWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowD
         wv.allowsMagnification = true
         webView = wv
 
-        let content = NSView(frame: NSRect(x: 0, y: 0, width: 1100, height: 720))
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: site == .shorts ? 420 : 1100, height: site == .shorts ? 780 : 720))
         wv.frame = NSRect(x: 0, y: 0, width: content.bounds.width, height: content.bounds.height - barH)
         wv.autoresizingMask = [.width, .height]
         content.addSubview(wv)
@@ -247,7 +251,7 @@ final class VideoWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowD
                          backing: .buffered, defer: false)
         w.title = name
         w.contentView = content
-        w.contentMinSize = NSSize(width: 480, height: 320)
+        w.contentMinSize = site == .shorts ? NSSize(width: 320, height: 480) : NSSize(width: 480, height: 320)
         w.isReleasedWhenClosed = false
         w.delegate = self
         w.setFrameAutosaveName("\(name)VideoWindow")
@@ -344,7 +348,7 @@ final class VideoWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowD
         else if body.hasPrefix("ar:"), let r = Double(body.dropFirst(3)) {
             if inMini { setAspect(r) }
             // 새 영상(광고 → 본편 포함)이 시작될 때마다 최고 화질로
-            if site == .youtube && bestQuality { applyBestSoon() }
+            if isYT && bestQuality { applyBestSoon() }
             applySavedSoon()
             // 자동 PIP: 새로 누른 영상이 재생 준비되면 작은 창으로
             if autoPiP, !autoPaused, !inMini, let id = Self.videoID(webView?.url), id != autoDoneFor {
@@ -376,8 +380,8 @@ final class VideoWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowD
         if let url = Self.url(from: s) {
             wv.load(URLRequest(url: url))
         } else {
-            var c = URLComponents(string: site == .youtube ? "https://www.youtube.com/results" : "https://www.netflix.com/search")!
-            c.queryItems = [URLQueryItem(name: site == .youtube ? "search_query" : "q", value: s)]
+            var c = URLComponents(string: isYT ? "https://www.youtube.com/results" : "https://www.netflix.com/search")!
+            c.queryItems = [URLQueryItem(name: isYT ? "search_query" : "q", value: s)]
             if let u = c.url { wv.load(URLRequest(url: u)) }
         }
         window?.makeFirstResponder(wv)
@@ -438,7 +442,7 @@ final class VideoWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowD
     // MARK: 작은 창 (도구함의 PIP)
 
     // 영상만 창 전체에 꽉 차게 (나머지는 숨김). 결과: 영상 가로/세로 비율, 영상이 없으면 0
-    private var miniCSS: String { site == .youtube ? Self.ytMiniCSS : Self.nfMiniCSS }
+    private var miniCSS: String { isYT ? Self.ytMiniCSS : Self.nfMiniCSS }
 
     /// Netflix: 영상과 그 위 상자들에 표시(data-mini-v / data-mini-a)를 달아서 같은 방식으로 꽉 채움
     private static let nfMiniCSS = """
@@ -644,7 +648,7 @@ final class VideoWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowD
         p.setFrameAutosaveName(site == .youtube ? "YouTubeMiniWindow" : "\(name)MiniWindow")
         let o = MiniOverlay(frame: p.contentView!.bounds)
         o.autoresizingMask = [.width, .height]
-        o.accent = site == .youtube ? NSColor(red: 1, green: 0, blue: 0.2, alpha: 1)       // YouTube 빨강
+        o.accent = isYT ? NSColor(red: 1, green: 0, blue: 0.2, alpha: 1)       // YouTube 빨강
                                     : NSColor(red: 0.9, green: 0.04, blue: 0.08, alpha: 1)  // Netflix 빨강
         o.onClick = { [unowned self] in playPause() }
         o.onDoubleClick = { [unowned self] in exitMini(showMain: true) }
@@ -674,7 +678,7 @@ final class VideoWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowD
     }
 
     // 재생바용: 지금 시간 · 길이 · 멈춤 여부 (생방송이면 되감을 수 있는 범위)
-    private var timeJS: String { site == .youtube ? Self.ytTimeJS : Self.nfTimeJS }
+    private var timeJS: String { isYT ? Self.ytTimeJS : Self.nfTimeJS }
     private static let nfTimeJS = """
     (() => { const p = \(nfPlayer); const v = \(nfVideo); if (!v) return null;
       const t = p && p.getCurrentTime ? p.getCurrentTime() / 1000 : v.currentTime;
@@ -823,7 +827,7 @@ final class VideoWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowD
     /// 새 영상이 막 시작된 직후엔 YouTube 기본값이 잠깐 보이므로 저장하지 않음
     private var saveBlockedUntil = Date.distantPast
 
-    private var stateJS: String { site == .youtube ? Self.ytStateJS : Self.nfStateJS }
+    private var stateJS: String { isYT ? Self.ytStateJS : Self.nfStateJS }
     private static let nfStateJS = """
     (() => { const p = \(nfPlayer); const v = \(nfVideo); if (!p || !v || !p.getVolume) return null;
       return JSON.stringify({ vol: p.getVolume() * 100, muted: p.isMuted(), t: p.getCurrentTime() / 1000,
@@ -897,7 +901,7 @@ final class VideoWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowD
         let t = Int(ud.double(forKey: keyTime))
         if s.contains("/watch") {
             var items = (c.queryItems ?? []).filter { $0.name != "t" }
-            if t > 5 { items.append(URLQueryItem(name: "t", value: site == .youtube ? "\(t)s" : "\(t)")) }
+            if t > 5 { items.append(URLQueryItem(name: "t", value: isYT ? "\(t)s" : "\(t)")) }
             c.queryItems = items
         }
         return c.url
@@ -1095,7 +1099,7 @@ final class VideoWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowD
 
     /// 지금 보고 있는 영상 요소 (JS 식)
     private var jsV: String {
-        site == .youtube
+        isYT
             ? "(location.pathname.startsWith('/shorts') ? document.querySelector('#shorts-player video') : document.querySelector('#movie_player video.html5-main-video'))"
             : Self.nfVideo
     }
