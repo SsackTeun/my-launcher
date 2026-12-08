@@ -46,6 +46,8 @@ const JS = {
   autoplay: `const t = document.querySelector('#automix'); if (t && !!t.checked !== args.on) t.click(); return t ? t.checked : null;`,
   autoplayState: `const t = document.querySelector('#automix'); return t ? !!t.checked : null;`,
   currentVideo: `return new URLSearchParams(location.search).get('v') || '';`,
+  // 지금 페이지 자리 (주소 · 곡 · 목록) — 다음 트랙 줄을 누른 뒤 정말 바뀌었는지 볼 때
+  where: `const q = new URLSearchParams(location.search); return { host: location.host, v: q.get('v') || '', list: q.get('list') || '' };`,
   // 지금 곡 가수의 앨범 · 싱글 (Mac 판 currentArtistId + artistAlbums)
   albums: `
     let aid = args.aid;
@@ -333,6 +335,29 @@ const JS = {
 
 const call = (name, args, timeout) => invoke("site_call", { site: "ytmusic", body: JS[name], args: args ?? {}, timeout: timeout ?? 30 });
 const ytOpen = () => invoke("window_exists", { label: "ytmusic" }).catch(() => false);
+
+/// 다음 트랙 줄 재생: 누른 뒤 곡이 안 바뀌면(그 순간 Google 로그인 확인 화면이었다든지) 그 곡 주소로 직접 다시 틈.
+/// 그사이 다른 곡을 누르면 앞의 확인은 그만 (Mac 판 YTMusic.play 와 같게)
+let qPlayToken = 0;
+async function playQueueItem(it, i) {
+  const token = ++qPlayToken;
+  const list = (await call("where", {}, 5).catch(() => null))?.list || "";
+  await call("playQueue", { i }).catch(fail);
+  const want = [it?.pvid, it?.vid].filter(Boolean);
+  if (!want.length) return;
+  for (let tries = 0; tries < 6; tries++) {
+    await new Promise((r) => setTimeout(r, 2500));
+    if (token !== qPlayToken) return;
+    const w = await call("where", {}, 5).catch(() => null);
+    if (token !== qPlayToken) return;
+    if (w && want.includes(w.v)) return;
+    // 아직 YouTube Music 이 아니면(로그인 확인 중 · 불러오는 중) 조금 더 기다림 — 최대 15초쯤
+    if ((!w || w.host !== "music.youtube.com") && tries < 5) continue;
+    const u = `https://music.youtube.com/watch?v=${encodeURIComponent(want[0])}${list ? `&list=${encodeURIComponent(list)}` : ""}`;
+    await invoke("web_eval", { label: "ytmusic", js: `location.href = ${JSON.stringify(u)}` }).catch(() => {});
+    return;
+  }
+}
 
 /// YouTube Music 창에서 플레이리스트(또는 앨범 OLAK…)을 재생. 자동재생은 끔 (목록이 끝나면 섞인 곡이 이어 붙지 않게)
 async function playList(list, from) {
@@ -953,7 +978,7 @@ body.addEventListener("click", async (e) => {
     const row = e.target.closest(".mz-row[data-k]");
     if (!row || Date.now() - qJustDragged < 300) return;
     if (e.target.closest("[data-qx]")) { removeMany([qItems[+row.dataset.k]]); return; }
-    await call("playQueue", { i: +row.dataset.i }).catch(fail);
+    playQueueItem(qItems[+row.dataset.k], +row.dataset.i);
     refreshQueue(800);
   }
   if (tab === 2) {
@@ -977,7 +1002,7 @@ body.addEventListener("contextmenu", (e) => {
       ? ["-", { label: `‘${link.t}’에 넣기 (지금 플레이리스트 · 다음 트랙 끝에)`, action: () => addLinked([it.vid]) }]
       : ["-", { label: `‘${link.t}’에서 빼기${it.cur ? " (다음 곡으로 넘어가요)" : ""}`, action: () => removeMany([it]) }];
     showMenu(e.clientX, e.clientY, [
-      { label: "이 곡 재생", action: () => call("playQueue", { i: +row.dataset.i }).catch(fail) },
+      { label: "이 곡 재생", action: () => playQueueItem(it, +row.dataset.i) },
       { label: "이 곡의 앨범을 지금 곡 다음에 넣기", disabled: !it, action: () => queueAlbumOf(it, true) },
       { label: "이 곡의 앨범을 다음 트랙 끝에 이어 붙이기", disabled: !it, action: () => queueAlbumOf(it, false) },
       ...linkItems,

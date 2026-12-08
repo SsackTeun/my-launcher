@@ -239,15 +239,17 @@ final class FavBar {
             // 창을 내리고 올리는 순간 바로 막대에 반영 (점선 표시가 실제와 어긋나지 않게)
             MinimizeWatch.onChange = { FavBar.refreshDesktops() }
             MinimizeWatch.start()
-            let t = Timer(timeInterval: 2, repeats: true) { _ in MainActor.assumeIsolated { FavBar.refreshDesktops() } }
+            let t = Timer(timeInterval: 1, repeats: true) { _ in MainActor.assumeIsolated { FavBar.refreshDesktops() } }
             RunLoop.main.add(t, forMode: .common)
             deskTimer = t
             let ws = NSWorkspace.shared.notificationCenter
             for n in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didLaunchApplicationNotification,
                       NSWorkspace.didTerminateApplicationNotification, NSWorkspace.didActivateApplicationNotification] {
                 deskObservers.append(ws.addObserver(forName: n, object: nil, queue: .main) { _ in
-                    // 창이 자리 잡을 시간을 조금 주고
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { MainActor.assumeIsolated { FavBar.refreshDesktops() } }
+                    // 바로 한 번 + 창이 자리 잡은 뒤 몇 번 더 (막 켠 앱은 창이 늦게 떠서)
+                    for t in [0.12, 0.6, 1.5] {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { FavBar.refreshDesktops() } }
+                    }
                 })
             }
         }
@@ -295,7 +297,7 @@ final class FavBar {
         return i
     }
 
-    private static var missing: [ObjectIdentifier: Int] = [:]
+    private static var missing: [ObjectIdentifier: Date] = [:]
 
     /// 막대를 직접 지운 데스크탑 ID (다시 만들지 않음)
     static var ignoredDesks: Set<Int> {
@@ -342,6 +344,8 @@ final class FavBar {
     static func refreshDesktops() {
         // 메뉴가 열려 있는 동안 막대를 새로 그리면 메뉴가 엉뚱한 줄을 가리킬 수 있어서 미룸
         if MenuWatch.open { return }
+        Spaces.passCache = Spaces.load()
+        defer { Spaces.passCache = nil }
         // 지금 보이는 데스크탑 · 화면에 창이 보이는 앱이 바뀌었으면 표시를 다시 그림
         let cur = Spaces.numbered().current
         let me = getpid()
@@ -378,10 +382,10 @@ final class FavBar {
                         onChangeFn()
                     }
                 } else {
-                    // 잠깐 안 보이는 것일 수 있어서 두 번 연속 (약 2초) 없을 때만 닫음
-                    let c = (missing[ObjectIdentifier(b)] ?? 0) + 1
-                    missing[ObjectIdentifier(b)] = c
-                    if c >= 2 { missing[ObjectIdentifier(b)] = nil; b.delete(auto: true) }
+                    // 잠깐 안 보이는 것일 수 있어서 2초 넘게 계속 없을 때만 닫음 (새로 고침이 잦아져서 횟수 대신 시간으로)
+                    let since = missing[ObjectIdentifier(b)] ?? Date()
+                    missing[ObjectIdentifier(b)] = since
+                    if Date().timeIntervalSince(since) >= 2 { missing[ObjectIdentifier(b)] = nil; b.delete(auto: true) }
                 }
             }
         }
@@ -1393,7 +1397,11 @@ final class FavHandleView: FavBase {
         hoverJob = job
         DispatchQueue.main.asyncAfter(deadline: .now() + Motion.openDelay, execute: job)
     }
-    override func mouseExited(with e: NSEvent) { hoverJob?.cancel(); bar.noPeekUntilLeave = false }
+    override func mouseExited(with e: NSEvent) {
+        hoverJob?.cancel(); bar.noPeekUntilLeave = false
+        // 마우스가 위에 있는 동안 미뤄 둔 막대 바꾸기를 바로 (다음 확인까지 기다리지 않게)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { MainActor.assumeIsolated { FavBar.refreshDesktops() } }
+    }
 }
 
 // MARK: - 펴진 막대

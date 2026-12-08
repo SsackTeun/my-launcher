@@ -252,7 +252,8 @@ final class LyricsModel: ObservableObject {
 
     /// 줄마다 언어를 따로 알아내서, 언어별로 묶어 번역 (일본 노래 속 영어 줄 등도 빠지지 않게).
     /// 번역 데이터가 깔려 있으면 화면과 상관없이 바로 번역하고, 없을 때만 화면 쪽에서 내려받기를 물어봄
-    private func makeConfig() {
+    /// attempt: 번역기가 잠깐 실패했을 때 다시 해 본 횟수 (곡·언어가 바뀌면 0부터)
+    private func makeConfig(attempt: Int = 0) {
         note = ""
         config = nil
         translateTask?.cancel()
@@ -264,6 +265,7 @@ final class LyricsModel: ObservableObject {
         translateTask = Task { [weak self] in
             var log: [Int: String] = [:]
             var needDownload: (Locale.Language, Locale.Language)?
+            var failed = false
             for (code, reqs) in groups {
                 let src = Locale.Language(identifier: code)
                 let status = await LanguageAvailability().status(from: src, to: tgt)
@@ -281,6 +283,7 @@ final class LyricsModel: ObservableObject {
                             }
                         }
                     } catch {
+                        failed = true
                         for r in reqs { if let id = r.clientIdentifier, let i = Int(id) { log[i] = "\(code) 실패: \(error.localizedDescription)" } }
                         if !Task.isCancelled { self.note = "일부 줄을 번역하지 못했어요 (\(code)): \(error.localizedDescription)" }
                     }
@@ -301,6 +304,12 @@ final class LyricsModel: ObservableObject {
             if UserDefaults.standard.bool(forKey: "lyricsDump") {
                 let out = snapshot.enumerated().map { i, l in "\(i)\t\(l)\t\(log[i] ?? (l.trimmingCharacters(in: .whitespaces).isEmpty ? "(빈 줄)" : "(번역 안 함: 같은 줄 반복이거나 이미 번역 언어)"))" }
                 try? out.joined(separator: "\n").write(toFile: NSHomeDirectory() + "/MyLauncher/lyrics-dump.txt", atomically: true, encoding: .utf8)
+            }
+            // 번역기가 잠깐 실패했으면 3초 · 6초 · 9초 뒤 다시 (곡이 바뀌면 이 작업이 취소돼서 멈춤)
+            if failed && attempt < 3 {
+                try? await Task.sleep(for: .seconds(3 * (attempt + 1)))
+                guard !Task.isCancelled else { return }
+                self.makeConfig(attempt: attempt + 1)
             }
         }
     }

@@ -104,7 +104,8 @@ const Player = (() => {
   }
 
   /// 줄마다 번역 · 로마자 (설정이 켜져 있을 때만 — 가사 글자가 Google 로 감)
-  async function translate() {
+  /// attempt: 번역 서비스가 잠깐 실패했을 때 다시 해 본 횟수 (곡·설정이 바뀌면 0부터)
+  async function translate(attempt = 0) {
     const key = lyr.key;
     const tl = cfg.transLang || "";
     const wantRoman = (cfg.pron || "off") !== "off";
@@ -122,7 +123,12 @@ const Player = (() => {
     for (const ch of chunks) {
       const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(tl || "ko")}&dt=t&dt=rm`;
       let data;
-      try { data = JSON.parse(await invoke("http_fetch", { url, body: "q=" + encodeURIComponent(ch.join("\n")) })); } catch { return; }
+      try { data = JSON.parse(await invoke("http_fetch", { url, body: "q=" + encodeURIComponent(ch.join("\n")) })); }
+      catch {
+        // 잠깐 실패했으면 3초 · 6초 · 9초 뒤 다시 (그사이 곡이 바뀌면 멈춤)
+        if (attempt < 3) setTimeout(() => { if (key === lyr.key) translate(attempt + 1); }, 3000 * (attempt + 1));
+        return;
+      }
       if (key !== lyr.key) return;
       lang = data[2] || lang;
       let t = "", r = "";

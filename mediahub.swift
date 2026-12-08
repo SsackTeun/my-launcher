@@ -13,6 +13,8 @@ final class MediaHub {
     /// 지금 재생기 (마지막으로 재생을 시작한 것)
     private(set) var current: Source = .music
     private var playing: [Source: Bool] = [:]
+    /// Netflix 가 재생 중인지 — 복사 방지 걸린 소리는 가로채면 빈 소리만 와서, 그동안 소리 가로채기(이퀄라이저 · 청력 표시)를 쉼
+    var netflixPlaying: Bool { playing[.netflix] == true }
     private var timer: Timer?
     /// 우리가 멈추게 한 직후엔 그 변화를 '새로 재생'으로 착각하지 않게
     private var quietUntil = Date.distantPast
@@ -54,6 +56,7 @@ final class MediaHub {
             guard let self else { return }
             let before = self.playing
             self.playing = now
+            if (before[.netflix] == true) != (now[.netflix] == true) { self.music?.applyEQ() }
             guard Date() > self.quietUntil else { return }
             // 멈춰 있다가 재생을 시작한 재생기 → 지금 재생기, 나머지는 일시정지
             if let started = Source.allCases.first(where: { now[$0] == true && before[$0] != true }) {

@@ -86,7 +86,7 @@ enum Spaces {
     /// 데스크탑 번호(1, 2, 3…, 전체 화면 공간은 빼고 센 번호) 에 창이 열려 있는 앱 (번들 ID, 겹치지 않게)
     /// 데스크탑 n 의 앱: 떠 있는 앱 + 내려 둔 창만 있는 앱 (뒤쪽), 내려 둔 창만 있는 앱 목록 · 그 창 번호들
     static func deskContent(_ n: Int) -> (ids: [String], minimized: Set<String>, minWins: [Int]) {
-        let all = load()
+        let all = passCache ?? load()
         let ds = all.filter { !$0.fullscreen }
         guard ds.indices.contains(n - 1) else { return ([], [], []) }
         let d = ds[n - 1]
@@ -259,6 +259,8 @@ enum Spaces {
         return (out, allMin)
     }
 
+    /// 막대를 한 번 새로 고치는 동안만 데스크탑 목록을 한 번 읽어 같이 씀 (막대마다 다시 읽으면 느려서)
+    static var passCache: [Desk]?
     static func load() -> [Desk] {
         guard let mainConn, let copyDisplays, let copyForWindows else { return [] }
         let cid = mainConn()
@@ -685,7 +687,9 @@ enum MinimizeWatch {
         var ob: AXObserver?
         guard AXObserverCreate(pid, minimizeCallback, &ob) == .success, let ob else { return }
         let app = AXUIElementCreateApplication(pid)
-        for n in [kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification, kAXWindowCreatedNotification] {
+        for n in [kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification, kAXWindowCreatedNotification,
+                  // 창을 X 로 닫으면 앞 창이 바뀜 → 점선으로 바로 (예전엔 2초마다 살필 때까지 늦음)
+                  kAXFocusedWindowChangedNotification, kAXUIElementDestroyedNotification] {
             AXObserverAddNotification(ob, app, n as CFString, nil)
         }
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(ob), .defaultMode)

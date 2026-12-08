@@ -159,6 +159,34 @@ final class YTMusic: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDeleg
         return false
     }
 
+    // MARK: 페이지가 죽었을 때 되살리기
+
+    var evalFails = 0
+    private var lastRecover = Date.distantPast
+
+    /// 웹 화면 프로세스가 꺼짐 (메모리가 모자라 시스템이 끄거나, 페이지가 멈춰 꺼진 것)
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        recoverPage("웹 화면 프로세스가 꺼짐")
+    }
+
+    /// 듣던 곡(같은 목록)으로 다시 불러옴. 10초 안에 또 부르면 넘어감. 때 · 까닭은 설정값 ytmLastRecover 에 남김 (분석용)
+    func recoverPage(_ why: String) {
+        guard let wv = webView, Date().timeIntervalSince(lastRecover) > 10 else { return }
+        lastRecover = Date()
+        evalFails = 0
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        var log = UserDefaults.standard.stringArray(forKey: "ytmLastRecover") ?? []
+        log.append("\(f.string(from: Date())) \(why) · 곡=\(state?.title ?? "-")")
+        UserDefaults.standard.set(Array(log.suffix(20)), forKey: "ytmLastRecover")
+        var url = Self.home
+        if let v = state?.videoId, !v.isEmpty {
+            var q = "v=\(v)"
+            if let l = state?.listId, !l.isEmpty { q += "&list=\(l)" }
+            url = URL(string: "https://music.youtube.com/watch?\(q)") ?? Self.home
+        }
+        wv.load(URLRequest(url: url))
+    }
+
     // 로그인 등 새 창을 여는 링크는 같은 창에서
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
@@ -336,8 +364,16 @@ final class YTMusic: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDeleg
         }
         // 볼륨을 바꾸면 보정도 따라감
         if Self.loudOn, eqTick % 2 == 0 { updateLoudness() }
-        wv.evaluateJavaScript(Self.stateJS) { [weak self] result, _ in
+        wv.evaluateJavaScript(Self.stateJS) { [weak self] result, err in
             MainActor.assumeIsolated {
+                // 페이지가 죽으면(웹 화면 프로세스가 꺼짐) 1+1 같은 코드도 전부 실패 — 재생 버튼도 안 먹고 화면도 멈춤.
+                // 5초 내내 실패하면 스스로 다시 불러옴 (2026-12-08 재생 버튼이 안 눌리던 것)
+                if err != nil {
+                    self?.evalFails += 1
+                    if let self, self.evalFails >= 5 { self.recoverPage("JS 실패 \(self.evalFails)회: \((err as NSError?)?.code ?? 0)") }
+                    return
+                }
+                self?.evalFails = 0
                 guard let self, let json = result as? String,
                       let data = json.data(using: .utf8),
                       let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
@@ -620,7 +656,8 @@ final class YTMusic: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDeleg
         // 청력 보호 표시가 켜져 있으면 소리 크기를 재려고 탭은 켜 두되, 보정이 꺼져 있으면 소리는 그대로 통과
         let effects = Self.masterOn && (Self.eqOn || Self.loudOn || Self.peqOn || Self.auto31On)
         TapEQ.shared.bypass = !effects
-        TapEQ.shared.update(on: effects || HearingMeter.on,
+        // Netflix 재생 중엔 쉼: 복사 방지 걸린 소리는 가로채면 빈 소리만 와서, 원래 길을 막는 가로채기 때문에 소리가 아예 안 났음 (2026-12-08)
+        TapEQ.shared.update(on: (effects || HearingMeter.on) && !MediaHub.shared.netflixPlaying,
                             gains: Self.eqOn ? Self.eqGains : Array(repeating: 0, count: 10))
     }
 
@@ -1088,6 +1125,34 @@ final class YTMusic: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDeleg
           (b || it).click();
         })()
         """)
+        // 눌렀는데 곡이 안 바뀌면(그 순간 Google 로그인 확인 화면에 가 있었다든지) 그 곡 주소로 직접 다시 틈
+        let want = Set([item.ownVideoId, item.videoId].filter { !$0.isEmpty })
+        guard !want.isEmpty else { return }
+        playToken += 1
+        confirmPlayed(want: want, vid: item.ownVideoId.isEmpty ? item.videoId : item.ownVideoId, token: playToken, tries: 0)
+    }
+
+    /// 다음 트랙 줄을 누른 뒤 정말 그 곡이 됐는지 (그사이 다른 곡을 누르면 그만)
+    private var playToken = 0
+    private func confirmPlayed(want: Set<String>, vid: String, token: Int, tries: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            guard let self, token == self.playToken, let wv = self.webView else { return }
+            wv.evaluateJavaScript("location.host + '|' + (new URLSearchParams(location.search).get('v') || '')") { r, _ in
+                MainActor.assumeIsolated {
+                    guard token == self.playToken else { return }
+                    let parts = ((r as? String) ?? "").split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+                    let host = parts.first ?? "", now = parts.count > 1 ? parts[1] : ""
+                    if want.contains(now) { return }
+                    // 아직 YouTube Music 이 아니면(로그인 확인 중 · 불러오는 중) 조금 더 기다림 — 최대 15초쯤
+                    if host != "music.youtube.com" && tries < 5 {
+                        self.confirmPlayed(want: want, vid: vid, token: token, tries: tries + 1); return
+                    }
+                    var q = "v=\(vid)"
+                    if let l = self.state?.listId, !l.isEmpty { q += "&list=\(l)" }
+                    if let u = URL(string: "https://music.youtube.com/watch?\(q)") { wv.load(URLRequest(url: u)) }
+                }
+            }
+        }
     }
 
     // MARK: 진단 (설정값 ytmDebug 가 켜져 있으면 페이지 상태를 파일로)
