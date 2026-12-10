@@ -2187,12 +2187,95 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ym.image = Self.ytMusicIcon(14)
         ym.imagePosition = .imageOnly
         ym.toolTip = "플레이어 창 접기 (음악은 계속 나와요 · 메뉴 막대 🧰 에서 다시 열기)"
-        return [nf, yt, sh, ym]
+        // ⌄: 아래로 쏙 내려가며 접힘 (Dock 대신 막대의 ⌃ 로 다시 올림)
+        let dn = ActionButton(title: "", symbol: "chevron.down") { [unowned self] _ in slidePlayer(open: false) }
+        dn.isBordered = false
+        dn.symbolConfiguration = .init(pointSize: 11, weight: .bold)
+        dn.toolTip = "아래로 접기 (음악은 계속 나와요 · 화면 아래 막대의 ⌃ 로 다시 올려요)"
+        return [nf, yt, sh, ym, dn]
     }
     func syncMusicItem() {
         let open = showPlayer && playerDetached && !playerHidden
         // 열려 있으면 또렷하게, 닫혀 있으면 흐리게
         musicButton.image = Self.ytMusicIcon(14, dim: !open)
+    }
+
+    /// 플레이어 창이 열려 있고 화면에 보이는지 (다른 창 뒤에 완전히 가려져 있으면 false)
+    var playerOnScreen: Bool {
+        guard showPlayer && playerDetached && !playerHidden, let p = playerPanel else { return false }
+        return p.isVisible && p.occlusionState.contains(.visible)
+    }
+    /// Dock 대신 막대의 올리기 / 접기: 보이면 접고, 닫혀 있거나 다른 창 뒤에 가려져 있으면 맨 앞으로
+    /// (막대는 도구함을 앞으로 가져오지 않아서, 그냥 열면 잠깐 떴다가 앞 앱 창 뒤로 깔렸음)
+    func dockTogglePlayer() {
+        if playerOnScreen { slidePlayer(open: false); return }
+        slidePlayer(open: true)
+    }
+
+    /// 플레이어 창을 아래로 쏙 내리며 접기 / 아래에서 쑥 올리며 열기
+    /// 창 자체를 움직이면(창 위치 애니메이션) 웹 화면까지 매번 다시 그려져서 뚝뚝 끊겼음 →
+    /// 창은 그대로 두고 안의 그림(레이어)만 GPU 로 밀어 내리고 흐리게 (창 테두리 밖은 잘려서 '쏙 들어가는' 모양)
+    private var sliding = false
+    func slidePlayer(open: Bool) {
+        guard !sliding else { return }
+        if !open {
+            guard let p = playerPanel, p.isVisible, let v = p.contentView else { togglePlayerWindow(); return }
+            v.wantsLayer = true
+            guard let layer = v.layer else { togglePlayerWindow(); return }
+            sliding = true
+            let shadow = p.hasShadow
+            p.hasShadow = false
+            CATransaction.begin()
+            CATransaction.setCompletionBlock { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if self.showPlayer && self.playerDetached && !self.playerHidden { self.togglePlayerWindow() }
+                    layer.removeAnimation(forKey: "slide")
+                    p.hasShadow = shadow
+                    self.sliding = false
+                }
+            }
+            layer.add(Self.slideAnim(height: v.bounds.height, open: false), forKey: "slide")
+            CATransaction.commit()
+            return
+        }
+        if !(showPlayer && playerDetached && !playerHidden) { togglePlayerWindow() }
+        NSApp.activate(ignoringOtherApps: true)
+        guard let p = playerPanel, let v = p.contentView else { return }
+        v.wantsLayer = true
+        p.orderFrontRegardless()
+        guard let layer = v.layer else { return }
+        sliding = true
+        let shadow = p.hasShadow
+        p.hasShadow = false
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
+            MainActor.assumeIsolated {
+                layer.removeAnimation(forKey: "slide")
+                p.hasShadow = shadow
+                p.invalidateShadow()
+                self?.sliding = false
+            }
+        }
+        layer.add(Self.slideAnim(height: v.bounds.height, open: true), forKey: "slide")
+        CATransaction.commit()
+    }
+
+    private static func slideAnim(height: CGFloat, open: Bool) -> CAAnimationGroup {
+        let dy = min(220, height * 0.45)
+        let move = CABasicAnimation(keyPath: "transform.translation.y")
+        move.fromValue = open ? -dy : 0
+        move.toValue = open ? 0 : -dy
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = open ? 0 : 1
+        fade.toValue = open ? 1 : 0
+        let g = CAAnimationGroup()
+        g.animations = [move, fade]
+        g.duration = open ? 0.26 : 0.22
+        g.timingFunction = CAMediaTimingFunction(name: open ? .easeOut : .easeIn)
+        g.fillMode = .forwards
+        g.isRemovedOnCompletion = false
+        return g
     }
 
     func togglePlayerWindow() {
@@ -3018,6 +3101,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         DispatchQueue.main.async { MailWatch.shared.start() }
         FavBar.shared.open = { [unowned self] id in launch(id) }
+        DockBar.shared.open = { [unowned self] id in launch(id) }
+        DockBar.shared.onToggleWindow = { [unowned self] in dockTogglePlayer() }
+        DockBar.shared.isWindowOpen = { [unowned self] in playerOnScreen }
+        DockBar.shared.start()
         FavBar.shared.launcherApps = { [unowned self] in allIds }
         FavBar.shared.onChange = { [weak self] in DispatchQueue.main.async { self?.rebuildStatusMenuIfReady() } }
         FavBar.shared.start()
@@ -3298,6 +3385,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             m.addItem(add)
         }
         m.addItem(Item("Dock 앱 가져오기") { [unowned self] in importDock() })
+        m.addItem(DockBar.shared.menuItem())
         m.addItem(Item(editing ? "빼기 끝내기" : "앱 빼기 (편집)") { [unowned self] in editing.toggle(); refresh() })
         let cat = NSMenuItem(title: "카테고리", action: nil, keyEquivalent: "")
         cat.submenu = categoriesMenu()

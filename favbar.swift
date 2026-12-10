@@ -2357,6 +2357,7 @@ enum GameHide {
         guard want != hidden else { return }
         hidden = want
         for b in FavBar.all { b.setGameHidden(want) }
+        DockBar.shared.setGameHidden(want)
     }
     /// 막대 메뉴: 게임할 때 숨기기 ▸ 켜기 · 게임 고르기 (켜져 있는 앱 + 고른 게임)
     static func menuItem() -> NSMenuItem {

@@ -229,15 +229,16 @@ enum Spaces {
     }
 
     /// 최소화된 창 번호들 (손쉬운 사용 권한이 있을 때만, 1초 동안 기억 — 막대마다 여러 번 불러서)
-    private static var minCache: (t: Date, ids: Set<Int>, allMin: Set<pid_t>)?
+    private static var minCache: (t: Date, ids: Set<Int>, allMin: Set<pid_t>, ax: [pid_t: Set<Int>])?
     /// 창을 올리거나 내린 직후: 다음 확인 때 새로 읽게
     static func forgetMinimized() { minCache = nil }
     /// ids = 내려 둔 창 번호, allMin = 창을 모두 내려 둔 앱 (보이는 창이 하나도 없음)
     /// 메이플스토리(Wine) 처럼 창을 내리면 딸린 보조 창이 '내림' 표시 없이 숨기만 하는 앱이 있어서,
     /// allMin 앱의 나머지 창은 떠 있는 걸로 치지 않아요.
-    static func minimizedWindowIDs(pids: Set<pid_t>) -> (ids: Set<Int>, allMin: Set<pid_t>) {
-        if let c = minCache, Date().timeIntervalSince(c.t) < 1 { return (c.ids, c.allMin) }
-        var out = Set<Int>(), allMin = Set<pid_t>()
+    /// ax = 앱마다 손쉬운 사용이 알려 주는 진짜 창 번호 (지금 보이는 데스크탑 것만 — 투명한 보조 창은 안 들어 있음)
+    static func minimizedWindowIDs(pids: Set<pid_t>) -> (ids: Set<Int>, allMin: Set<pid_t>, ax: [pid_t: Set<Int>]) {
+        if let c = minCache, Date().timeIntervalSince(c.t) < 1 { return (c.ids, c.allMin, c.ax) }
+        var out = Set<Int>(), allMin = Set<pid_t>(), axw: [pid_t: Set<Int>] = [:]
         if AXIsProcessTrusted() {
             for pid in pids {
                 let ax = AXUIElementCreateApplication(pid)
@@ -246,6 +247,8 @@ enum Spaces {
                 guard AXUIElementCopyAttributeValue(ax, kAXWindowsAttribute as CFString, &v) == .success, let ws = v as? [AXUIElement] else { continue }
                 var mins = 0
                 for w in ws {
+                    var wid: CGWindowID = 0
+                    if _AXUIElementGetWindow(w, &wid) == .success, wid != 0 { axw[pid, default: []].insert(Int(wid)) }
                     var m: CFTypeRef?
                     guard AXUIElementCopyAttributeValue(w, kAXMinimizedAttribute as CFString, &m) == .success, (m as? Bool) == true else { continue }
                     mins += 1
@@ -255,8 +258,8 @@ enum Spaces {
                 if mins > 0 && mins == ws.count { allMin.insert(pid) }
             }
         }
-        minCache = (Date(), out, allMin)
-        return (out, allMin)
+        minCache = (Date(), out, allMin, axw)
+        return (out, allMin, axw)
     }
 
     /// 막대를 한 번 새로 고치는 동안만 데스크탑 목록을 한 번 읽어 같이 씀 (막대마다 다시 읽으면 느려서)
@@ -299,8 +302,9 @@ enum Spaces {
         // 2) 창마다 어느 데스크탑에 있는지 → 앱을 그 데스크탑에
         let me = ProcessInfo.processInfo.processIdentifier
         let regular = Set(NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.map(\.processIdentifier))
+        let hidden = Set(NSWorkspace.shared.runningApplications.filter { $0.isHidden }.map(\.processIdentifier))
         let wins = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        let (minimized, allMin) = minimizedWindowIDs(pids: regular)
+        let (minimized, allMin, axWins) = minimizedWindowIDs(pids: regular)
         var fsOwner: [Int: String] = [:]
         for w in wins {
             guard (w[kCGWindowLayer as String] as? Int) == 0,
@@ -322,6 +326,14 @@ enum Spaces {
             if let b = w[kCGWindowBounds as String] as? [String: Any],
                (b["Width"] as? Double ?? 0) < 200 || (b["Height"] as? Double ?? 0) < 150 { continue }
             let sps = copyForWindows(cid, 7, [wid] as CFArray)?.takeRetainedValue() as? [Int] ?? []
+            // 지금 보이는 데스크탑에 있다는데 화면에 안 그려진 창 = 앱이 숨겨 둔 창 (예: Claude 가 닫은 척 들고 있는 창) → 그 데스크탑 앱이 아님
+            //   (가리기 ⌘H 한 앱은 창이 그대로 그 데스크탑 거라 남김)
+            let onScreen = (w[kCGWindowIsOnscreen as String] as? Bool) ?? false
+            let onCurrent = sps.contains(where: { sp in index[sp].map { desks[$0].current } ?? false })
+            if !onScreen, !hidden.contains(pid), onCurrent { continue }
+            // 지금 데스크탑에 떠 있어도 손쉬운 사용 창 목록에 없는 창 = 투명한 보조 창 (Claude 가 앞에 올 때 다른 모니터에 까는 800×600 창 등)
+            //   — 창 목록을 아예 안 주는 앱(게임 등)은 거르지 않음
+            if onCurrent, let ax = axWins[pid], !ax.isEmpty, !ax.contains(wid) { continue }
             for sp in sps {
                 guard let k = index[sp] else { continue }
                 if !desks[k].pids.contains(pid) { desks[k].pids.append(pid) }
