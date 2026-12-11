@@ -17,6 +17,37 @@ final class DockBar {
     var onToggleWindow: () -> Void = {}
     var isWindowOpen: () -> Bool = { false }
 
+    /// 그 앱의 앞 창이 화면에 떠 있는지 (내려 둔 창 · 창 없음이면 false)
+    static func hasShownFocusedWindow(_ pid: pid_t) -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        let ax = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(ax, 0.3)
+        var f: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(ax, kAXFocusedWindowAttribute as CFString, &f) == .success, let w = f else {
+            // 앞 창을 못 알려 주는 앱(터미널 등): 이 데스크탑에 그 앱의 보통 창이 떠 있으면 '떠 있음'
+            let wins = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+            return wins.contains { w in
+                (w[kCGWindowOwnerPID as String] as? pid_t) == pid && (w[kCGWindowLayer as String] as? Int) == 0
+                    && ((w[kCGWindowBounds as String] as? [String: CGFloat])?["Height"] ?? 0) > 150
+            }
+        }
+        var m: CFTypeRef?
+        AXUIElementCopyAttributeValue(w as! AXUIElement, kAXMinimizedAttribute as CFString, &m)
+        return (m as? Bool) != true
+    }
+
+    /// 아이콘 누르기: 이미 맨 앞 앱이면 그 앞 창을 Dock 으로 내림 (한 번 더 누르면 내려감), 아니면 열기 / 앞으로
+    func click(_ id: String) {
+        // 맨 앞 앱이고 앞 창이 실제로 떠 있을 때만 내림 — 창을 내린 뒤에도 그 앱이 '맨 앞'으로 남아 있어서,
+        // 그때 누르면 다시 올려야 함 (예전엔 또 내리려다 아무 일도 안 일어났음)
+        if let front = NSWorkspace.shared.frontmostApplication, front.bundleIdentifier == id, Self.hasShownFocusedWindow(front.processIdentifier) {
+            FavBar.setMinimized(pid: front.processIdentifier, true, only: nil)
+            Spaces.forgetMinimized()
+            return
+        }
+        open(id)
+    }
+
     var enabled: Bool {
         get { d.bool(forKey: "dockBar") }
         set { d.set(newValue, forKey: "dockBar"); newValue ? show() : hide(); FavBar.onChangeFn() }
@@ -97,7 +128,7 @@ final class DockBar {
     private func checkEdge() {
         guard !raised, !gameHidden, let p = panel, let s = NSScreen.screens.first else { return }
         let m = NSEvent.mouseLocation
-        // 주 화면 맨 아래 2pt 안, 막대 폭 안
+        // 창에 가려져 있을 땐 화면 맨 아래 2pt 에 닿을 때만 앞으로 (가려진 막대 자리 위쪽은 앱 화면으로 씀)
         guard m.y <= s.frame.minY + 2, m.x >= p.frame.minX, m.x <= p.frame.maxX else { return }
         raise()
     }
@@ -275,6 +306,11 @@ final class DockBarView: NSView {
 
     private weak var bar: DockBar?
     private let bg = NSVisualEffectView()
+    /// 막대 배경이 화면에서 차지하는 자리
+    var barRectOnScreen: NSRect {
+        guard let w = window else { return .zero }
+        return w.convertToScreen(convert(bg.frame, to: nil))
+    }
     private var cells: [NSView] = []
     let now = DockNowPlaying()
     private(set) var fittingWidth: CGFloat = 200
@@ -306,7 +342,7 @@ final class DockBarView: NSView {
         let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         func add(_ id: String) {
             let c = DockAppCell(id: id, running: runningIDs.contains(id), front: id == front)
-            c.onClick = { [weak bar] in bar?.open(id) }
+            c.onClick = { [weak bar] in bar?.click(id) }
             c.makeMenu = { [weak bar] in bar?.appMenu(id) ?? NSMenu() }
             cells.append(c)
         }
@@ -327,6 +363,16 @@ final class DockBarView: NSView {
 
     private var tickN = 0
     func tick() {
+        if UserDefaults.standard.bool(forKey: "dockBarDump"), let w = window {
+            UserDefaults.standard.removeObject(forKey: "dockBarDump")
+            let lines = cells.compactMap { c -> String? in
+                guard let a = c as? DockAppCell else { return nil }
+                let r = w.convertToScreen(convert(a.frame, to: nil))
+                return "\(a.id) \(Int(r.midX)) \(Int(r.midY))"
+            }
+            try? lines.joined(separator: "\n").write(toFile: NSHomeDirectory() + "/MyLauncher/dock-cells.txt", atomically: true, encoding: .utf8)
+        }
+        if let t = UserDefaults.standard.string(forKey: "dockBarTestClick") { UserDefaults.standard.removeObject(forKey: "dockBarTestClick"); bar?.click(t) }
         now.update()
         tickN += 1
         if tickN % 2 == 1, let bar {
@@ -400,13 +446,17 @@ final class DockBarView: NSView {
         trackingAreas.forEach(removeTrackingArea)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
     }
-    override func mouseEntered(with e: NSEvent) { track(e) }
+    override func mouseEntered(with e: NSEvent) {
+        track(e)
+    }
     override func mouseMoved(with e: NSEvent) { track(e) }
     override func mouseExited(with e: NSEvent) { mouseX = nil; startAnim(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.bar?.lower() } }
     private func track(_ e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
         // 막대 위 빈 자리(커질 때 쓰는 곳) 높이까지만 '막대 위'로 침
         mouseX = p.y <= barHeight + headroom ? p.x - sideRoom : nil
+        // 보이는 막대 위에 마우스가 올라오면 바로 맨 앞으로 (화면 바닥까지 갈 필요 없이)
+        if p.y <= barHeight, bg.frame.contains(p), bar?.raised == false { bar?.raise() }
         startAnim()
     }
 
@@ -563,10 +613,19 @@ final class DockAppCell: NSView {
         badgeView.layer?.cornerRadius = bh / 2
     }
 
-    override func mouseDown(with e: NSEvent) { img.alphaValue = 0.6 }
+    private var pressed = false
+    override func mouseDown(with e: NSEvent) {
+        img.alphaValue = 0.6
+        pressed = true
+    }
     override func mouseUp(with e: NSEvent) {
         img.alphaValue = 1
-        if bounds.contains(convert(e.locationInWindow, from: nil)) { onClick?() }
+        guard pressed else { return }
+        pressed = false
+        // 누르는 사이 커지기 애니메이션으로 칸이 조금 움직여도 '눌렀다'로 침 (넉넉히 10pt)
+        let pt = convert(e.locationInWindow, from: nil)
+        let inside = bounds.insetBy(dx: -10, dy: -10).contains(pt)
+        if inside { onClick?() }
     }
     override func rightMouseDown(with e: NSEvent) {
         guard let m = makeMenu?() else { return }
@@ -742,3 +801,4 @@ final class DockNowPlaying: NSView {
 final class DockButton: NSButton {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
+
