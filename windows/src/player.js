@@ -174,10 +174,57 @@ const Player = (() => {
   const SITES = { ytmusic: ["YouTube Music", "https://music.youtube.com"], "yt-video": ["YouTube", "https://www.youtube.com"], "yt-shorts": ["YouTube 쇼츠", "https://www.youtube.com/shorts"], netflix: ["Netflix", "https://www.netflix.com"] };
 
   async function control(action, value) {
+    // YouTube Music 의 재생 · 다음 · 이전: 눌렀는데 안 먹으면 페이지를 다시 불러옴
+    if (st.site === "ytmusic" && (action === "next" || action === "prev" || (action === "toggle" && !st.playing))) return controlChecked(action);
     // 도구함 재생기(YouTube Music · YouTube · Netflix)는 그 페이지에서 조작 — 숨긴 창이어도 됨
     if (st.site) await invoke("site_control", { site: st.site, action, value: value ?? 0 }).catch(() => false);
     else await invoke("media_control", { action, value }).catch(() => false);
     setTimeout(poll, 350);
+  }
+
+  // MARK: 굳은 YouTube Music 되살리기
+  // 오래 멈춰 둔 뒤 숨은 페이지가 잠들거나 재생기가 굳으면, 재생 · 다음 · 이전 단추를 눌러도 아무 일도 안 일어남
+  // (곡을 직접 고르면 주소로 다시 열어서 풀렸음). 누르기 전 · 2.5초 뒤의 페이지 상태를 직접 물어보고,
+  // 대답이 없거나 바뀐 게 없으면 듣던 곡 주소로 다시 불러온 뒤 그 동작을 한 번 더 함.
+  const YM_NOW = `const q = new URLSearchParams(location.search); const v = document.querySelector('video');
+    return { v: q.get('v') || '', list: q.get('list') || '', p: !!(v && !v.paused), t: v ? v.currentTime : 0, ok: !!document.querySelector('ytmusic-player-bar') };`;
+  const ymNow = (sec) => invoke("site_call", { site: "ytmusic", body: YM_NOW, args: {}, timeout: sec }).catch(() => null);
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  let ymToken = 0, ymRecoverAt = 0;
+  async function controlChecked(action) {
+    const token = ++ymToken;
+    const before = await ymNow(2);
+    if (token !== ymToken) return;
+    if (!before) return recoverYm(action, token, null);
+    await invoke("site_control", { site: "ytmusic", action, value: 0 }).catch(() => false);
+    setTimeout(poll, 350);
+    await wait(2500);
+    if (token !== ymToken) return;
+    const after = await ymNow(3);
+    if (token !== ymToken) return;
+    const worked = after && (action === "toggle" ? after.p
+      : after.v !== before.v || (action === "prev" && after.t < before.t - 1));
+    if (!worked) recoverYm(action, token, before);
+  }
+  /// at: 누르기 전 페이지 자리 — 곡 주소가 있으면 그리로 (다른 화면을 보고 있었어도 듣던 곡으로), 없으면 지금 주소
+  async function recoverYm(action, token, at) {
+    // 너무 자주는 안 함 (20초에 한 번) — 정말 더 넘길 곡이 없는 경우 등
+    if (Date.now() - ymRecoverAt < 20000) return;
+    ymRecoverAt = Date.now();
+    const url = at?.v ? `https://music.youtube.com/watch?v=${encodeURIComponent(at.v)}${at.list ? `&list=${encodeURIComponent(at.list)}` : ""}` : null;
+    if (!(await invoke("site_reload", { site: "ytmusic", url }).catch(() => false))) return;
+    // 다시 불러온 페이지가 대답할 때까지 (최대 20초쯤)
+    for (let i = 0; i < 12; i++) {
+      await wait(1500);
+      if (token !== ymToken) return;
+      const n = await ymNow(2);
+      if (!n || !n.ok) continue;
+      // 다시 열면 보통 그 곡을 처음부터 틀어 줌 — 재생이었으면 그걸로 끝, 안 틀었으면 한 번 누름
+      if (action === "toggle") { if (!n.p) await invoke("site_control", { site: "ytmusic", action: "toggle", value: 0 }).catch(() => false); }
+      else await invoke("site_control", { site: "ytmusic", action, value: 0 }).catch(() => false);
+      setTimeout(poll, 500);
+      return;
+    }
   }
   /// ‹ › : 다른 재생기 보기
   async function switchSite(dir) {

@@ -227,8 +227,24 @@ pub fn memory_usage() -> HashMap<String, u64> {
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_NAME: &str = "MyLauncher";
 
+/// 정식(릴리스) 판이 켜질 때: 자동 실행이 다른 도구함 파일(옛 설치 · 개발용 시험판)을 가리키면 지금 파일로 고침
+/// 개발용 시험판은 콘솔(검은 기록 창)을 띄우는 옛날 코드라, 로그인 때 그게 켜지면 안 됨
+pub fn fix_autostart_path() {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let Some(cur) = reg_string(RUN_KEY, RUN_NAME) else { return };
+    let Ok(exe) = std::env::current_exe() else { return };
+    let want = exe.to_string_lossy().to_string();
+    if !cur.trim_matches('"').eq_ignore_ascii_case(&want) {
+        autostart(Some(true));
+    }
+}
+
 pub fn autostart(set: Option<bool>) -> bool {
     unsafe {
+        // 개발용 시험판은 자동 실행에 등록하지 않음 (정식 판의 등록을 덮어쓰지 않게)
+        let set = if cfg!(debug_assertions) && set == Some(true) { None } else { set };
         if let Some(on) = set {
             let k = wide(RUN_KEY);
             let mut key = HKEY::default();

@@ -242,6 +242,19 @@ fn site_control(app: tauri::AppHandle, site: String, action: String, value: Opti
     app.get_webview_window(&site).map(|w| w.eval(&js).is_ok()).unwrap_or(false)
 }
 
+/// 재생기 페이지가 굳었을 때(오래 멈춰 둔 뒤 재생 · 다음이 안 먹을 때): 지금 주소(듣던 곡 · 목록)로 다시 불러옴.
+/// 페이지 안의 코드가 안 돌아도 되게 Rust 에서 주소를 읽고 이동
+#[tauri::command]
+/// url: 듣던 곡 주소 (페이지가 대답할 때 알아 둔 것) — 없으면 지금 주소
+fn site_reload(app: tauri::AppHandle, site: String, url: Option<String>) -> bool {
+    let Some(w) = app.get_webview_window(&site) else { return false };
+    let u = url.and_then(|s| tauri::Url::parse(&s).ok()).or_else(|| w.url().ok());
+    match u {
+        Some(u) if u.scheme() == "https" => w.navigate(u).is_ok(),
+        _ => false,
+    }
+}
+
 #[tauri::command]
 async fn volume(set: Option<f64>, mute: Option<bool>) -> f64 {
     tauri::async_runtime::spawn_blocking(move || media::volume(set, mute)).await.unwrap_or(0.0)
@@ -907,6 +920,7 @@ pub fn run() {
         .manage(TrayApps(Mutex::new(Vec::new())))
         .manage(update::UpdateState(Mutex::new(None)))
         .setup(|app| {
+            desk::fix_autostart_path();
             if let Some(dir) = config_dir(app.handle()) {
                 media::start_hearing(dir);
             }
@@ -1071,6 +1085,7 @@ pub fn run() {
             media_mode,
             media_select,
             site_control,
+            site_reload,
             site_call,
             window_resize,
             volume,
