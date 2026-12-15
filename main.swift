@@ -707,7 +707,8 @@ final class HoverRaise: NSView {
         }
     }
     private func raise() {
-        guard let w = window else { return }
+        // 그 사이 창을 닫았으면(⌄ 로 접기 등) 다시 띄우지 않음 — 마우스가 창 자리에 가만히 있으면 접은 창이 도로 떴음
+        guard let w = window, w.isVisible else { return }
         w.level = .floating
         w.orderFrontRegardless()
     }
@@ -1257,6 +1258,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         b.isBordered = false
         b.symbolConfiguration = .init(pointSize: 12, weight: .semibold)
         b.toolTip = "창 위치 · 투명도 · 다른 프로그램 (Netflix · YouTube · 쇼츠 · YouTube Music)"
+        return b
+    }()
+    /// 맨 위 줄 오른쪽 끝 ⌄: 플레이어 창을 아래로 쏙 접기 (Dock 대신 막대의 ⌃ 로 다시 올림)
+    lazy var foldButton: ActionButton = {
+        let b = ActionButton(title: "", symbol: "chevron.down") { [unowned self] _ in slidePlayer(open: false) }
+        b.isBordered = false
+        b.symbolConfiguration = .init(pointSize: 12, weight: .semibold)
+        b.contentTintColor = .secondaryLabelColor
+        b.toolTip = "아래로 접기 (Dock 대신 막대의 ⌃ 로 다시 올림)"
         return b
     }()
     func showHub(from b: NSView) {
@@ -2766,6 +2776,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             for b in [pinButton, alphaButton] + playerSiteButtons { b.removeFromSuperview() }
             if hubButton.superview !== fx { fx.addSubview(hubButton) }
             hubButton.frame = NSRect(x: 16, y: stripMid - 9, width: 22, height: 18)
+            if foldButton.superview !== fx { fx.addSubview(foldButton) }
+            foldButton.frame = NSRect(x: size.width - 16 - 22, y: stripMid - 9, width: 22, height: 18)
             hubButton.contentTintColor = playerClickThrough ? .launcherAccent : .secondaryLabelColor
             // 안 읽은 메일이 있으면 ☰ 옆에 작은 점
             if hubDot.superview !== fx { fx.addSubview(hubDot) }
@@ -2802,6 +2814,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Theme.chrome(fx, radius: Theme.playerRadius)
         // 맨 위 줄 단추는 플레이어 위로 (아래쪽 몇 칸이 플레이어 여백과 겹쳐도 눌리게)
         if part == .player, hubButton.superview === fx { hubButton.removeFromSuperview(); fx.addSubview(hubButton) }
+        if part == .player, foldButton.superview === fx { foldButton.removeFromSuperview(); fx.addSubview(foldButton) }
         if widget { hoverRaise(fx, base: { [unowned self] in part == .player ? playerLevel : widgetLevels[widgetLevel].1 }) }
         // 마우스를 올려 잠깐 맨 앞으로 나와 있는 중이면 그대로 둠
         if !(p.level == .floating && NSMouseInRect(NSEvent.mouseLocation, p.frame, false)) {
@@ -5356,3 +5369,4 @@ enum PresetPreview {
         }
     }
 }
+

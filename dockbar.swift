@@ -299,8 +299,8 @@ final class DockBar {
 
 @MainActor
 final class DockBarView: NSView {
-    static let icon: CGFloat = 46
-    static let gap: CGFloat = 6
+    static let icon: CGFloat = 42
+    static let gap: CGFloat = 4
     static let pad: CGFloat = 8
     static let barH: CGFloat = icon + pad * 2 + 4
 
@@ -402,14 +402,15 @@ final class DockBarView: NSView {
     private var inner: CGFloat = 40
 
     private func layoutAll() {
-        let maxW = (NSScreen.screens.first?.frame.width ?? 1600) - 40
+        // 화면 폭의 72% 안으로 (노트북에서 너무 넓지 않게) — 넘치면 아이콘을 줄임, 마우스를 대면 커져서 보임
+        let maxW = (NSScreen.screens.first?.frame.width ?? 1600) * 0.72
         let icons = CGFloat(cells.filter { !($0 is DockDivider) }.count)
         let divs = CGFloat(cells.filter { $0 is DockDivider }.count)
         let fixed = Self.pad * 2 + divs * (9 + Self.gap) + (now.isHidden ? 0 : now.width + Self.gap + 4) + 2
         let fit = icons > 0 ? (maxW - fixed) / icons - Self.gap : Self.icon
-        iconSize = max(28, min(Self.icon, fit.rounded(.down)))
+        iconSize = max(24, min(Self.icon, fit.rounded(.down)))
         // 높이도 아이콘 크기에 맞춤 (아이콘이 작아지면 막대도 얇게) — 아래 4 는 실행 중 점 자리
-        inner = max(iconSize, now.isHidden ? 32 : 40)
+        inner = max(iconSize, now.isHidden ? 28 : 36)
         let vpad: CGFloat = 6
         let h = inner + vpad * 2 + 4
         var x = Self.pad
@@ -676,7 +677,7 @@ final class DockNowPlaying: NSView {
     private let title = NSTextField(labelWithString: "")
     private var buttons: [(String, NSButton)] = []
     private var artFor = ""
-    let width: CGFloat = 230
+    let width: CGFloat = 196
     /// 플레이어 창 올리기 / 접기 (도구함이 넣어 줌)
     var onToggleWindow: (() -> Void)?
     var isWindowOpen: (() -> Bool)?
@@ -712,7 +713,11 @@ final class DockNowPlaying: NSView {
         guard let key = b.identifier?.rawValue else { return }
         if key == "window" { onToggleWindow?(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.update() }; return }
         if key == "mute" { showVolume(b); return }
-        YTMusic.shared?.press(key)
+        // 음악이 아직 안 켜졌으면 어떤 단추든 플레이어 창을 열어 음악부터 켬
+        guard let m = YTMusic.shared, m.isActive, m.state.map({ !$0.title.isEmpty }) == true else {
+            onToggleWindow?(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.update() }; return
+        }
+        m.press(key)
         // 단추 그림(재생 ↔ 멈춤 · 반복)을 1초 기다리지 않고 바로
         for t in [0.25, 0.6] { DispatchQueue.main.asyncAfter(deadline: .now() + t) { [weak self] in self?.update() } }
     }
@@ -756,8 +761,19 @@ final class DockNowPlaying: NSView {
     }
 
     func update() {
-        guard let m = YTMusic.shared, m.isActive, let s = m.state, !s.title.isEmpty else { isHidden = true; return }
         isHidden = false
+        guard let m = YTMusic.shared, m.isActive, let s = m.state, !s.title.isEmpty else {
+            // 음악이 아직 안 켜졌거나(플레이어 창을 접어 둔 채 도구함을 켬) 곡 정보가 없을 때도 칸은 보여 줌 — ⌃ · ▶ 로 열 수 있게
+            let t = NSAttributedString(string: "YouTube Music", attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.white.withAlphaComponent(0.8)])
+            if title.attributedStringValue != t { title.attributedStringValue = t }
+            title.toolTip = "⌃ 나 ▶ 를 누르면 플레이어 창이 열려요"
+            artFor = ""
+            art.image = NSImage(systemSymbolName: "music.note", accessibilityDescription: nil)
+            button("playPause")?.image = NSImage(systemSymbolName: "play.fill", accessibilityDescription: nil)
+            button("window")?.image = NSImage(systemSymbolName: "chevron.up", accessibilityDescription: nil)
+            button("window")?.toolTip = "플레이어 창 올리기"
+            return
+        }
         let t = NSMutableAttributedString(string: s.title, attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.white])
         if !s.byline.isEmpty {
             t.append(NSAttributedString(string: "  " + s.byline, attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.white.withAlphaComponent(0.6)]))
