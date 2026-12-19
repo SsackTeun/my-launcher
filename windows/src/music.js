@@ -48,6 +48,9 @@ const JS = {
   currentVideo: `return new URLSearchParams(location.search).get('v') || '';`,
   // 지금 페이지 자리 (주소 · 곡 · 목록) — 다음 트랙 줄을 누른 뒤 정말 바뀌었는지 볼 때
   where: `const q = new URLSearchParams(location.search); return { host: location.host, v: q.get('v') || '', list: q.get('list') || '' };`,
+  // 지금 곡 가수의 채널 ID (페이지에 이미 있어서 바로 나옴 — 앨범 탭 캐시 열쇠)
+  artistId: `const a = [...document.querySelectorAll('ytmusic-player-bar .byline a')].find((a) => (a.getAttribute('href') || '').includes('channel/UC'));
+    return a ? a.getAttribute('href').split('channel/')[1].split(/[?&]/)[0] : '';`,
   // 지금 곡 가수의 앨범 · 싱글 (Mac 판 currentArtistId + artistAlbums)
   albums: `
     let aid = args.aid;
@@ -62,17 +65,19 @@ const JS = {
       const th = ((i.thumbnailRenderer && i.thumbnailRenderer.musicThumbnailRenderer && i.thumbnailRenderer.musicThumbnailRenderer.thumbnail.thumbnails) || []).slice(-1)[0];
       return { t: (i.title.runs || [])[0].text, sub: (i.subtitle && i.subtitle.runs || []).map((x) => x.text).join(''), id, th: th ? th.url : '', sec };
     };
-    const out = [];
-    for (const sh of collect(r, 'musicCarouselShelfRenderer')) {
+    // 앨범 · 싱글 '더보기' 는 한꺼번에 요청 (하나에 0.5초쯤이라 차례로 하면 그만큼 늦음)
+    const secs = await Promise.all(collect(r, 'musicCarouselShelfRenderer').map(async (sh) => {
+      const out = [];
       const h = sh.header && sh.header.musicCarouselShelfBasicHeaderRenderer;
       const title = h && h.title && h.title.runs && h.title.runs[0].text || '';
-      if (!/^(앨범|싱글|Albums|Singles)/.test(title)) continue;
+      if (!/^(앨범|싱글|Albums|Singles)/.test(title)) return out;
       const more = (h.title.runs[0].navigationEndpoint && h.title.runs[0].navigationEndpoint.browseEndpoint) || (h.moreContentButton && h.moreContentButton.buttonRenderer.navigationEndpoint.browseEndpoint);
       let items = collect(sh.contents, 'musicTwoRowItemRenderer');
       if (more) { try { const m = collect(await api('browse', { browseId: more.browseId, params: more.params }), 'musicTwoRowItemRenderer'); if (m.length) items = m; } catch (e) {} }
       for (const i of items) { const c = conv(i, title); if (c.id && c.id.startsWith('MPRE')) out.push(c); }
-    }
-    return { name, aid, out };`,
+      return out;
+    }));
+    return { name, aid, out: secs.flat() };`,
   albumList: `return await albumList(args.id);`,
   // 앨범 수록곡 (앨범 페이지 MPREb… → 플레이리스트 OLAK… · 곡들). 앨범 페이지엔 곡마다 가수가 없어서 a 는 비는 경우가 많음
   albumTracks: `
@@ -96,11 +101,13 @@ const JS = {
       sub: (i.subtitle && i.subtitle.runs || []).map((x) => x.text).join(''),
       th: (((i.thumbnailRenderer && i.thumbnailRenderer.musicThumbnailRenderer && i.thumbnailRenderer.musicThumbnailRenderer.thumbnail.thumbnails) || []).slice(-1)[0] || {}).url || '',
     })).filter((x) => x.id.startsWith('VLPL')).map((x) => Object.assign(x, { id: x.id.slice(2) }));`,
+  // tok: 이어서 읽을 자리 · pages: 몇 장(100곡씩)까지 — 첫 장만 먼저 받아 그리고 나머지를 이어 받음. 돌려주는 tok 이 있으면 더 있음
   tracks: `
-    let j = await api('browse', { browseId: 'VL' + args.pid });
+    let j = await api('browse', args.tok ? { continuation: args.tok } : { browseId: 'VL' + args.pid });
+    let tok = null;
     const out = [], seen = new Set();
     const txt = (c) => ((c && c.musicResponsiveListItemFlexColumnRenderer && c.musicResponsiveListItemFlexColumnRenderer.text.runs) || []).map((x) => x.text).join('');
-    for (let page = 0; page < 30; page++) {
+    for (let page = 1; ; page++) {
       for (const i of collect(j, 'musicResponsiveListItemRenderer')) {
         const d = i.playlistItemData; if (!d || !d.playlistSetVideoId || seen.has(d.playlistSetVideoId)) continue;
         seen.add(d.playlistSetVideoId);
@@ -111,10 +118,11 @@ const JS = {
         out.push({ t: txt(i.flexColumns[0]), a: txt(i.flexColumns[1]), d: fx ? (fx.text.runs || [{}])[0].text || '' : '', v: d.videoId, s: d.playlistSetVideoId, th: th ? th.url : '',
           al: alr ? alr.text : '', alid: alr ? alr.navigationEndpoint.browseEndpoint.browseId : '' });
       }
-      const tok = nextToken(j); if (!tok) break;
+      tok = nextToken(j) || null;
+      if (!tok || page >= (args.pages || 30)) break;
       j = await api('browse', { continuation: tok });
     }
-    return out;`,
+    return { out, tok };`,
   create: `const j = await api('playlist/create', { title: args.name, description: '', privacyStatus: 'PRIVATE', videoIds: args.vids || [] }); return j.playlistId || null;`,
   del: `const j = await api('playlist/delete', { playlistId: args.pid }); return !j.error;`,
   add: `
@@ -305,9 +313,9 @@ const JS = {
     const pool = lists.filter((x) => !skip.has(x));
     for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
     const used = pool.slice(0, args.lists || 8);
-    for (const vl of used) {
-      let j;
-      try { j = await api('browse', { browseId: vl }); } catch (e) { continue; }
+    const pages = await Promise.all(used.map((vl) => api('browse', { browseId: vl }).catch(() => null)));
+    for (const j of pages) {
+      if (!j) continue;
       for (const v of collect(j, 'musicResponsiveListItemRenderer')) {
         const runs = (v.flexColumns && v.flexColumns[1] && v.flexColumns[1].musicResponsiveListItemFlexColumnRenderer.text.runs) || [];
         for (const run of runs) if (isArtist(run.navigationEndpoint)) {
@@ -333,7 +341,15 @@ const JS = {
     return out;`,
 };
 
-const call = (name, args, timeout) => invoke("site_call", { site: "ytmusic", body: JS[name], args: args ?? {}, timeout: timeout ?? 30 });
+// 플레이리스트를 고치는 요청: 뒤에서 새로 읽는 동안 고쳤으면 그 읽은 값은 옛것이라 버리고 다시 읽음
+const EDITS = new Set(["add", "addIds", "remove", "removeMany", "moveBefore"]);
+let editSeq = 0, editBusy = 0;
+function call(name, args, timeout) {
+  const p = invoke("site_call", { site: "ytmusic", body: JS[name], args: args ?? {}, timeout: timeout ?? 30 });
+  if (!EDITS.has(name)) return p;
+  editSeq++; editBusy++;
+  return p.finally(() => { editBusy--; editSeq++; });
+}
 const ytOpen = () => invoke("window_exists", { label: "ytmusic" }).catch(() => false);
 
 /// 다음 트랙 줄 재생: 누른 뒤 곡이 안 바뀌면(그 순간 Google 로그인 확인 화면이었다든지) 그 곡 주소로 직접 다시 틈.
@@ -568,6 +584,7 @@ function queueLeftTick() {
 // 내 플레이리스트와 연결: 지금 듣는 플레이리스트가 내 것이면, 여기서 빼고 · 옮기고 · 넣은 게 플레이리스트에도 반영 (Mac 판과 같음)
 let qItems = [];        // 지금 보이는 다음 트랙 (자동재생 곡 포함, 화면 순서)
 let qLink = null;       // { id, t, total } — 지금 듣는 내 플레이리스트
+let qLinkWait = false;  // 내 플레이리스트인지 아직 확인 중
 let qLinkChecked = "";  // 새로 만든 플레이리스트일 수 있어 목록을 한 번 다시 받은 플레이리스트
 const qDelta = {};      // 플레이리스트 id → 여기서 넣고 뺀 곡 수 (목록의 'N곡' 이 늦게 바뀌어서)
 let qUndo = null;       // { entries: [{ it, after }], pid } — 방금 뺀 곡 되돌리기
@@ -584,8 +601,8 @@ let loadAllTried = "";
 const ICON_SEARCH = '<svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.4 10.4 14 14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
 const ICON_FOLLOW = '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="8" r="2" fill="currentColor"/><path d="M8 .8v2.4M8 12.8v2.4M.8 8h2.4M12.8 8h2.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
 
-async function findLink() {
-  const l = await call("currentList", {}, 10).catch(() => "");
+/// l: 지금 듣는 목록 (currentList)
+async function findLink(l) {
   if (!l || !l.startsWith("PL")) return null;
   let p = (await loadMyLists()).find((x) => x.id === l);
   if (!p && myLists && qLinkChecked !== l) { qLinkChecked = l; p = (await loadMyLists(true)).find((x) => x.id === l); }
@@ -601,9 +618,22 @@ async function loadQueue(quiet, force) {
   // 방금 고친 직후엔 YouTube Music 이 아직 옛 목록을 줄 수 있어서 잠깐 쉼 (고친 쪽에서 refreshQueue 로 다시 읽음)
   if (quiet && !force && Date.now() - qTouch < 2500) return;
   if (!quiet) { status("읽는 중…"); qScrolledFor = ""; }
-  let q, link;
-  let auto;
-  try { [q, link, auto] = await Promise.all([call("queue", {}, 15), findLink(), call("autoplayState").catch(() => null)]); } catch (e) { fail(e); return; }
+  // 곡 · 자동재생 · 목록 주소는 페이지에 이미 있어서 바로 나옴. 내 플레이리스트인지는 서버에 물어봐야 해서(0.5초~) 곡부터 그림
+  let q, cur, auto;
+  try { [q, cur, auto] = await Promise.all([call("queue", {}, 15), call("currentList", {}, 10).catch(() => ""), call("autoplayState").catch(() => null)]); } catch (e) { fail(e); return; }
+  const asked = findLink(cur);
+  const sigOf = (l, a) => JSON.stringify([q.map((x) => [x.vid, x.cur, x.sid]), l?.id, l?.t, !!qUndo, a]);
+  let early = false; // 먼저 그렸고, 연결을 안 뒤에 달라질 게 없으면 다시 안 그림
+  if (!quiet && Array.isArray(q) && q.length && tab === 0 && !drag?.on) {
+    status("");
+    qLink = qLink && qLink.id === cur ? qLink : null;
+    qAuto = auto;
+    qLinkWait = !qLink && !!cur && cur.startsWith("PL"); // 연결을 알기 전엔 끌어 옮기기 막음 (플레이리스트에 반영이 안 되므로)
+    renderQueue(q, sigOf(qLink, auto));
+    early = !qLinkWait;
+  }
+  const link = await asked;
+  qLinkWait = false;
   // 직접 고른 자동재생 값은 어떤 목록이든 지킴
   const want = autoPref();
   if (want !== null && auto !== null && auto !== want) { call("autoplay", { on: want }).catch(() => {}); auto = want; }
@@ -616,8 +646,8 @@ async function loadQueue(quiet, force) {
   // 일부만 불러온 긴 플레이리스트 · 앨범이면 나머지를 한 번에 (곡 수가 바뀔 때마다 한 번)
   const mainN = q.filter((x) => !x.auto).length, lk = `${q[0]?.vid}|${mainN}`;
   if (mainN >= 20 && lk !== loadAllTried) { loadAllTried = lk; call("qLoadAll", {}, 60).then((n) => { if (n > 0) refreshQueue(300); }).catch(() => {}); }
-  const sig = JSON.stringify([q.map((x) => [x.vid, x.cur, x.sid]), link?.id, link?.t, !!qUndo, auto]);
-  if (quiet && sig === queueSig) return;
+  const sig = sigOf(link, auto);
+  if ((quiet || early) && sig === queueSig) return;
   renderQueue(q, sig);
 }
 
@@ -654,7 +684,7 @@ function renderQueue(q, sig = "") {
   }
   const editable = (x) => link && !x.auto && x.sid;
   // 끌어서 순서 바꾸기: 내 플레이리스트면 플레이리스트에도, 아니면(앨범 · 라디오 · 남의 플레이리스트) 다음 트랙에서만
-  const movable = (x) => !x.auto && (!link || x.sid);
+  const movable = (x) => !x.auto && !qLinkWait && (!link || x.sid);
   body.innerHTML = `<div class="mz-qhead"><span class="mz-qtext">${head}</span><span class="mz-sp"></span>${icons}</div>${note}` + q.map((x, k) => `<div class="mz-row ${x.cur ? "cur" : ""} ${x.auto ? "auto" : ""} ${editable(x) ? "edit" : ""} ${movable(x) ? "mov" : ""}" data-k="${k}" data-i="${x.i}" data-vid="${esc(x.vid)}" data-aid="${esc(x.aid)}" data-artist="${esc(artistOf(x.artist))}">
       <span class="mz-num">${x.auto ? "" : main.indexOf(x) + 1}<input type="checkbox" class="pick" ${picked.has(x.vid) ? "checked" : ""} title="골라서 플레이리스트에 넣기${link ? " · 빼기" : ""}"></span>
       ${x.th ? `<img src="${esc(x.th)}" alt="" referrerpolicy="no-referrer">` : '<span class="mz-noimg"></span>'}
@@ -1024,12 +1054,21 @@ body.addEventListener("contextmenu", (e) => {
 // MARK: 앨범 (지금 곡 가수의 앨범 · 싱글)
 
 let albumsFor = "";
+const artistCache = new Map(); // 가수 채널 ID → { at, r } — 10분 동안은 다시 안 물어봄
 async function loadAlbums(force) {
   const st = Player.state();
   if (!force && albumsFor && albumsFor === st.artist && body.querySelector(".mz-albums")) return;
   status("가수 앨범 읽는 중…");
   let r;
-  try { r = await call("albums", {}, 40); } catch (e) { fail(e); return; }
+  try {
+    const aid = await call("artistId", {}, 10).catch(() => "");
+    const hit = aid && artistCache.get(aid);
+    if (!force && hit && Date.now() - hit.at < 600000) r = hit.r;
+    else {
+      r = await call("albums", { aid }, 40);
+      if (aid && r.out.length) artistCache.set(aid, { at: Date.now(), r });
+    }
+  } catch (e) { fail(e); return; }
   status("");
   if (tab !== 2) return;
   albumsFor = st.artist;
@@ -1161,6 +1200,9 @@ function albumMenu(x, y, id, title) {
 
 let plSel = null;
 let plTracks = [];
+let plFor = null;       // plTracks 가 어느 플레이리스트 것인지
+let plPartial = false;  // 첫 100곡만 먼저 그린 상태 (나머지 읽는 중 — 그동안 고치기는 막음)
+const trackCache = new Map(); // 플레이리스트 id → 곡들 (다시 열면 바로 보여 주고 뒤에서 새로 읽음)
 let plDelMode = false;
 const plDel = new Set();
 async function loadPlaylists(force) {
@@ -1244,11 +1286,11 @@ try { plGhost = new Set(JSON.parse(localStorage.getItem("mzPlGhost") || "[]")); 
 const saveGhost = () => { try { localStorage.setItem("mzPlGhost", JSON.stringify([...plGhost])); } catch { /* 없음 */ } };
 const ghostLoading = new Set(); // 수록곡 읽는 중인 앨범
 const ghostFailed = new Set();  // 수록곡을 못 읽은 앨범
-// 앨범 수록곡 읽기 줄: 앨범이 많은 플레이리스트에서 요청이 한꺼번에 몰리지 않게 2개씩
+// 앨범 수록곡 읽기 줄: 앨범이 많은 플레이리스트에서 요청이 한꺼번에 몰리지 않게 4개씩
 const albumQueue = [];
 let albumBusy = 0, albumRedraw = 0;
 function pumpAlbums() {
-  while (albumBusy < 2 && albumQueue.length) {
+  while (albumBusy < 4 && albumQueue.length) {
     const aid = albumQueue.shift();
     albumBusy++;
     // 못 읽으면 캐시는 비워 두고(다른 곳에서 다시 읽게) 여기서만 '찾지 못했어요'
@@ -1272,20 +1314,44 @@ const plAdding = new Set(); // 넣는 중인 곡 ID
 async function loadTracks() {
   const main = $("#plMain");
   if (!main || !plSel) return;
-  const id = plSel;
-  main.innerHTML = `<div class="mz-empty">곡 읽는 중…</div>`;
-  let ts;
-  try { ts = await call("tracks", { pid: id }, 60); } catch (e) { fail(e); return; }
-  if (plSel !== id || !$("#plMain")) return;
-  plTracks = ts;
-  drawTracks();
+  const id = plSel, token = ++plToken;
+  const here = () => token === plToken && plSel === id && !!$("#plMain");
+  // 본 적 있으면 그대로 먼저 보여 주고 뒤에서 새로 읽음
+  const had = trackCache.get(id);
+  if (had) { plTracks = had; plFor = id; plPartial = false; drawTracks(); }
+  else main.innerHTML = `<div class="mz-empty">곡 읽는 중…</div>`;
+  for (let tries = 0; tries < 4; tries++) {
+    const seq = editSeq;
+    let ts;
+    try {
+      const a = await call("tracks", { pid: id, pages: 1 }, 60);
+      ts = a.out;
+      if (!here()) return;
+      if (a.tok) {
+        if (!had && !tries) { plTracks = ts; plFor = id; plPartial = true; drawTracks(); }
+        const b = await call("tracks", { pid: id, tok: a.tok }, 60);
+        const seen = new Set(ts.map((t) => t.s));
+        ts = ts.concat(b.out.filter((t) => !seen.has(t.s)));
+      }
+    } catch (e) { if (here()) fail(e); return; }
+    if (!here()) return;
+    // 읽는 사이에 고쳤으면 옛 목록일 수 있음 → 조금 뒤 다시
+    if (seq !== editSeq || editBusy) { await new Promise((r) => setTimeout(r, 1500)); if (!here()) return; continue; }
+    const same = !plPartial && plFor === id && JSON.stringify(ts) === JSON.stringify(plTracks);
+    plTracks = ts; plFor = id; plPartial = false;
+    if (same) trackCache.set(id, ts); else drawTracks();
+    return;
+  }
 }
+let plToken = 0;
 function drawTracks() {
   const main = $("#plMain");
-  if (!main || !plSel) return;
+  if (!main || !plSel || plFor !== plSel) return;
+  if (!plPartial) trackCache.set(plSel, plTracks);
   const l = (myLists || []).find((x) => x.id === plSel);
   const curT = Player.state().title;
-  const keep = main.querySelector(".mz-pl-tracks")?.scrollTop || 0;
+  const was = main.querySelector(".mz-pl-tracks");
+  const keep = was?.dataset.for === plSel ? was.scrollTop : 0; // 다른 플레이리스트로 바꾸면 맨 위부터
   const row = (t, i) => `<div class="mz-row ${t.t === curT ? "cur" : ""}" data-k="${i}" data-sid="${esc(t.s)}">
       ${t.th ? `<img src="${esc(t.th)}" alt="" referrerpolicy="no-referrer">` : '<span class="mz-noimg"></span>'}
       <span class="mz-t"><b>${esc(t.t)}</b><small>${esc(t.a)}</small></span><span class="mz-d">${esc(t.d)}</span>
@@ -1321,14 +1387,14 @@ function drawTracks() {
   } else rows = plTracks.map(row).join("");
   const undo = plUndo && plUndo.pid === plSel ? `<button class="pl-open ghost" id="plUndo">${esc(plUndo.label)} 되돌리기</button>` : "";
   const albumN = new Set(plTracks.map((t) => t.alid || "n:" + t.al)).size;
-  main.innerHTML = `<div class="mz-pl-head"><b>${esc(l?.t || "")}</b><small>${plTracks.length}곡 · ${hms(plTracks.reduce((a, x) => a + secsOf(x.d), 0))}${plGroup ? ` · 앨범 ${albumN}개` : ""}</small><span class="mz-sp"></span>${undo}
+  main.innerHTML = `<div class="mz-pl-head"><b>${esc(l?.t || "")}</b><small>${plPartial ? `${plTracks.length}곡 먼저 · 나머지 읽는 중…` : `${plTracks.length}곡 · ${hms(plTracks.reduce((a, x) => a + secsOf(x.d), 0))}`}${plGroup ? ` · 앨범 ${albumN}개` : ""}</small><span class="mz-sp"></span>${undo}
       ${plGroup ? (() => {
         const keys = new Set(plTracks.map(groupKey)), allClosed = !plAuto && keys.size && [...keys].every((k) => plCollapsed.has(k));
         return `<button class="pl-open ghost" id="plFold" title="${allClosed ? "모두 펼치기" : "모두 접기"}">${allClosed ? "모두 펼치기" : "모두 접기"}</button>`;
       })() : ""}
       <button class="pl-open ${plGroup ? "" : "ghost"}" id="plGroup" title="${!plGroup ? "보기: 곡만 — 누르면 앨범별" : plAuto ? "보기: 앨범별 · 재생 중인 앨범만 펼치기 — 누르면 곡만" : "보기: 앨범별 — 누르면 재생 중인 앨범만 펼치기"}">${plGroup ? (plAuto ? "앨범별 · 재생 중만" : "앨범별") : "곡만"}</button>
       <button class="pl-open" id="plPlay">▶ 재생</button><button class="pl-open ghost" id="plAddCur" title="지금 듣는 곡을 이 플레이리스트에">＋ 지금 곡</button></div>
-    <div class="mz-pl-tracks">${rows || '<div class="mz-empty">비어 있어요 — ＋ 지금 곡 으로 넣어 보세요</div>'}</div>`;
+    <div class="mz-pl-tracks ${plPartial ? "partial" : ""}" data-for="${esc(plSel)}">${rows || '<div class="mz-empty">비어 있어요 — ＋ 지금 곡 으로 넣어 보세요</div>'}</div>`;
   main.querySelector(".mz-pl-tracks").scrollTop = keep;
   $("#plPlay").onclick = () => { playList(plSel); toast(`‘${l?.t}’ 재생`); };
   // 보기 단추: 누를 때마다 곡만 → 앨범별 → 앨범별 · 재생 중인 앨범만 펼치기 → 곡만 …

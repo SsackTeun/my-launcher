@@ -214,6 +214,8 @@ html.has-bgimg #app { background: linear-gradient(var(--bg), var(--bg)), var(--b
 .pl-vol input { width: 64px; accent-color: var(--text); height: 3px; }
 .pl-vol.muted input { opacity: .35; }
 .pl-vol.muted .icon, .vol-pop.muted .icon { color: var(--red); }
+/* 플레이리스트 첫 100곡만 먼저 그린 동안: 보기 · 스크롤만 */
+.mz-pl-tracks.partial .mz-row, .mz-pl-tracks.partial .mz-ahead { pointer-events: none; }
 /* 작은 창에서 🔈 를 누르면 뜨는 볼륨 창 */
 .vol-pop { position: fixed; z-index: 30; display: flex; align-items: center; gap: 6px; width: 210px; max-width: calc(100vw - 8px); padding: 4px 10px 4px 5px;
   background: rgba(40,40,44,.97); border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 6px 20px rgba(0,0,0,.4); }
