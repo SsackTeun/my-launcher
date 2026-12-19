@@ -6,7 +6,7 @@
 use base64::Engine;
 use serde::Serialize;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::Media::Control::{
@@ -25,15 +25,51 @@ fn com() {
     }
 }
 
+/// 아직 안 끝난 미디어 작업 수
+static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+
 /// 미디어 · 오디오 API 는 다중 스레드 COM 에서 불러야 함 — 같은 스레드가 이미 단일 스레드(STA)로
-/// 잡혀 있으면 .get() 이 영원히 기다리므로, 늘 새 스레드에서 돌림
+/// 잡혀 있으면 .get() 이 영원히 기다리므로, 늘 새 스레드에서 돌림.
+/// 4초 안에 안 끝나면 기다리지 않고 돌아감 (Windows 미디어 정보가 대답을 안 하면 스레드가 1초에 하나씩 쌓여
+/// 2026-12-19 1,600개 넘게 쌓였고, 작업 칸이 다 차서 재생 정보 · 가사가 멈췄음). 안 끝난 게 8개면 새로 시작 안 함
 fn on_mta<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
+    if IN_FLIGHT.load(Ordering::Relaxed) >= 8 {
+        return None;
+    }
+    IN_FLIGHT.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         com();
-        f()
-    })
-    .join()
-    .ok()
+        let r = f();
+        IN_FLIGHT.fetch_sub(1, Ordering::Relaxed);
+        let _ = tx.send(r);
+    });
+    rx.recv_timeout(Duration::from_secs(4)).ok()
+}
+
+/// Windows 비동기 작업(IAsyncOperation 등)을 1.5초까지만 기다림 — 넘으면 취소하고 None
+/// (.get() 은 상대 앱이 대답하지 않으면 영원히 기다림)
+macro_rules! wait {
+    ($op:expr) => {{
+        match $op {
+            Ok(op) => {
+                let t0 = Instant::now();
+                loop {
+                    match op.Status() {
+                        Ok(windows::Foundation::AsyncStatus::Completed) => break op.GetResults().ok(),
+                        Ok(windows::Foundation::AsyncStatus::Started) if t0.elapsed() < Duration::from_millis(1500) => {
+                            std::thread::sleep(Duration::from_millis(5))
+                        }
+                        _ => {
+                            let _ = op.Cancel();
+                            break None;
+                        }
+                    }
+                }
+            }
+            Err(_) => None,
+        }
+    }};
 }
 
 // MARK: 재생 정보
@@ -181,10 +217,7 @@ static STICKY: Mutex<String> = Mutex::new(String::new());
 
 fn key_of(s: &Session) -> String {
     let app = s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default();
-    let (t, a) = s
-        .TryGetMediaPropertiesAsync()
-        .ok()
-        .and_then(|op| op.get().ok())
+    let (t, a) = wait!(s.TryGetMediaPropertiesAsync())
         .map(|p| (p.Title().map(|h| h.to_string()).unwrap_or_default(), p.Artist().map(|h| h.to_string()).unwrap_or_default()))
         .unwrap_or_default();
     format!("{app}\u{1}{t}\u{1}{a}")
@@ -204,12 +237,12 @@ fn session() -> Option<Session> {
 
 fn session_for(want: Option<&str>) -> Option<Session> {
     com();
-    let mgr = Manager::RequestAsync().ok()?.get().ok()?;
+    let mgr = wait!(Manager::RequestAsync())?;
     let list: Vec<Session> = mgr.GetSessions().ok().map(|v| v.into_iter().collect()).unwrap_or_default();
     if APP_ONLY.load(Ordering::Relaxed) || want.is_some() {
         let (_, now, _) = pick_site(want)?;
         let want = norm(&now.title);
-        let title_of = |s: &Session| s.TryGetMediaPropertiesAsync().ok().and_then(|op| op.get().ok()).and_then(|p| p.Title().ok()).map(|h| norm(&h.to_string())).unwrap_or_default();
+        let title_of = |s: &Session| wait!(s.TryGetMediaPropertiesAsync()).and_then(|p| p.Title().ok()).map(|h| norm(&h.to_string())).unwrap_or_default();
         let same: Vec<Session> = list.into_iter().filter(|s| !want.is_empty() && title_of(s) == want).collect();
         return same.iter().find(|s| is_playing(s) == now.playing).cloned().or_else(|| same.first().cloned());
     }
@@ -244,8 +277,20 @@ fn now_ticks() -> i64 {
 }
 
 /// want: 그 재생기만 보기 (크게 보기 창 = "ytmusic"), None 이면 미니 플레이어처럼
+/// 마지막으로 읽은 재생 정보 (보는 재생기별) — 이번에 못 읽었으면(시간 넘김) 이걸 그대로 보여 줌
+static LAST_STATE: Mutex<Vec<(Option<String>, MediaState)>> = Mutex::new(Vec::new());
+
 pub fn state(want: Option<String>) -> MediaState {
-    on_mta(move || state_inner(want.as_deref())).unwrap_or_default()
+    let key = want.clone();
+    match on_mta(move || state_inner(want.as_deref())) {
+        Some(m) => {
+            let mut last = LAST_STATE.lock().unwrap();
+            last.retain(|(k, _)| *k != key);
+            last.push((key, m.clone()));
+            m
+        }
+        None => LAST_STATE.lock().unwrap().iter().find(|(k, _)| *k == key).map(|(_, m)| m.clone()).unwrap_or_default(),
+    }
 }
 
 fn state_inner(want: Option<&str>) -> MediaState {
@@ -284,8 +329,8 @@ fn state_inner(want: Option<&str>) -> MediaState {
     };
     let mut m = MediaState { has: true, app_only, ..Default::default() };
     m.app = s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default();
-    if let Ok(op) = s.TryGetMediaPropertiesAsync() {
-        if let Ok(p) = op.get() {
+    {
+        if let Some(p) = wait!(s.TryGetMediaPropertiesAsync()) {
             m.title = p.Title().map(|h| h.to_string()).unwrap_or_default();
             m.artist = p.Artist().map(|h| h.to_string()).unwrap_or_default();
             m.album = p.AlbumTitle().map(|h| h.to_string()).unwrap_or_default();
@@ -364,16 +409,16 @@ pub fn thumbnail(want: Option<String>) -> Option<String> {
 
 fn thumbnail_inner(want: Option<&str>) -> Option<String> {
     let s = session_for(want)?;
-    let p = s.TryGetMediaPropertiesAsync().ok()?.get().ok()?;
+    let p = wait!(s.TryGetMediaPropertiesAsync())?;
     let r = p.Thumbnail().ok()?;
-    let stream = r.OpenReadAsync().ok()?.get().ok()?;
+    let stream = wait!(r.OpenReadAsync())?;
     let ct = stream.ContentType().map(|h| h.to_string()).unwrap_or_else(|_| "image/png".into());
     let size = stream.Size().ok()? as u32;
     if size == 0 {
         return None;
     }
     let reader = DataReader::CreateDataReader(&stream).ok()?;
-    reader.LoadAsync(size).ok()?.get().ok()?;
+    wait!(reader.LoadAsync(size))?;
     let mut buf = vec![0u8; size as usize];
     reader.ReadBytes(&mut buf).ok()?;
     Some(format!("data:{};base64,{}", if ct.is_empty() { "image/png" } else { &ct }, base64::engine::general_purpose::STANDARD.encode(buf)))
@@ -404,7 +449,7 @@ fn control_inner(action: &str, value: f64) -> bool {
         }),
         _ => return false,
     };
-    r.and_then(|op| op.get()).unwrap_or(false)
+    wait!(r).unwrap_or(false)
 }
 
 // MARK: 볼륨 · 소리 세기
@@ -422,8 +467,14 @@ fn endpoint<T: windows::core::Interface>() -> Option<T> {
 static LAST_LEVEL: Mutex<f64> = Mutex::new(0.3);
 
 /// 0~1, 음소거면 음수로 — set: 크기 · mute: 음소거 켬/끔 (크기는 그대로)
+/// 볼륨은 Windows 미디어 정보와 따로라 굳지 않음 — 다른 작업이 막혀 있어도 늘 바로 함
 pub fn volume(set: Option<f64>, mute: Option<bool>) -> f64 {
-    on_mta(move || volume_inner(set, mute)).unwrap_or(0.0)
+    std::thread::spawn(move || {
+        com();
+        volume_inner(set, mute)
+    })
+    .join()
+    .unwrap_or(0.0)
 }
 
 fn volume_inner(set: Option<f64>, set_mute: Option<bool>) -> f64 {
